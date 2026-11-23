@@ -1,0 +1,618 @@
+{
+  "schema_version": "1.0",
+  "experiment": "AutoSilix M0.5 - Matched Baseline and Control Physical-Design Reproduction",
+  "timestamp_utc": "2026-11-23T12:20:00Z",
+  "environment": {
+    "host_os": "Windows 11",
+    "docker_engine": "Docker 29.9.1 (build dfc520d)",
+    "docker_image": "openroad/orfs:latest",
+    "docker_image_id": "sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347",
+    "orfs_repo_commit": "64939f3717ad7c694199ba04cb98924b98022868",
+    "platform": "sky130hd",
+    "platform_tracking_commit": "3b5f244f7",
+    "yosys_version": "Yosys 0.68+post",
+    "openroad_version": "OpenROAD unknown (BSD-3-Clause)"
+  },
+  "input_artifacts": {
+    "rtl": {
+      "baseline": {
+        "path": "experiments/gcd/baseline/gcd_original.v",
+        "sha256": "7330ee37a6d4f8ab6ad4b5829a35a347c996ac32e1cfcd052352ecff2705eb91"
+      },
+      "control": {
+        "path": "experiments/gcd/baseline_control/gcd.v",
+        "sha256": "a691cbaf70e61f84a80fe0f1453606e960bf4d1ed411d2d06f928e767690e0f5"
+      }
+    },
+    "configs": {
+      "baseline": {
+        "path": "experiments/gcd/m0_5/configs/config_baseline.mk",
+        "sha256": "d9548437794532554eabc6152644d076c84a059c4fca2fedbd46de71d646c314"
+      },
+      "control": {
+        "path": "experiments/gcd/m0_5/configs/config_control.mk",
+        "sha256": "09b8f8b9bcb274483e96516fac1213d27da3badc7b987d9ed775793bdaec70a1"
+      }
+    },
+    "constraints": {
+      "1p10": {
+        "path": "experiments/gcd/m0_5/constraints/constraint_1p10.sdc",
+        "sha256": "db84ca6e3cb7947a1245ea0f35c691b4003f613d7a65d476653efdc63e75fe4b"
+      },
+      "2p70": {
+        "path": "experiments/gcd/m0_5/constraints/constraint_2p70.sdc",
+        "sha256": "501b276471792220196e0d459a20c3a01e7b0cea0199e654fce652c7909c1885"
+      },
+      "2p60": {
+        "path": "experiments/gcd/m0_5/constraints/constraint_2p60.sdc",
+        "sha256": "7fb0678ac63c4aa01ca07108e9723e6319ea0c3344bfdda155408f379b56c705"
+      },
+      "2p50": {
+        "path": "experiments/gcd/m0_5/constraints/constraint_2p50.sdc",
+        "sha256": "06f19bcc0f74f8b876abb0b94e8b6f745b51d1bb1411be80a3c97dd9d8790cff"
+      },
+      "2p40": {
+        "path": "experiments/gcd/m0_5/constraints/constraint_2p40.sdc",
+        "sha256": "fbfc27ba7b5c496dc450436e179a83e3db46bb21fdd50097a1441e2745986867"
+      },
+      "2p30": {
+        "path": "experiments/gcd/m0_5/constraints/constraint_2p30.sdc",
+        "sha256": "93c025ba7bd82467cd2cc85bbaa9e8fbc0a3d252dbf98d30c5b550906e95015b"
+      }
+    }
+  },
+  "runs": [
+    {
+      "variant": "baseline_1p10",
+      "design": "baseline",
+      "target_ns": 1.1,
+      "wns": -1.39535,
+      "tns": -62.6899,
+      "timing_closed": false,
+      "min_period": 2.4953461793754648,
+      "fmax_mhz": 400.746,
+      "stdcell_area": 5236.27,
+      "stdcell_count": 545,
+      "seq_count": 35,
+      "repair_buf_count": 196,
+      "repair_buf_area": 1741.67,
+      "wirelength_um": 10615,
+      "total_power_mw": 9.29217,
+      "setup_violations": 63,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[2]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[3]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -1.4,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[1]$_DFFE_PP_",
+          "end": "resp_msg[11] (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -1.26,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[2]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[3]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -1.4,
+          "met": false
+        }
+      ]
+    },
+    {
+      "variant": "control_1p10",
+      "design": "control",
+      "target_ns": 1.1,
+      "wns": -1.20619,
+      "tns": -41.2828,
+      "timing_closed": false,
+      "min_period": 2.3061932820589695,
+      "fmax_mhz": 433.615,
+      "stdcell_area": 4757.06,
+      "stdcell_count": 527,
+      "seq_count": 35,
+      "repair_buf_count": 177,
+      "repair_buf_area": 1602.79,
+      "wirelength_um": 8021,
+      "total_power_mw": 7.22665,
+      "setup_violations": 67,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[0]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[2]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -1.21,
+          "met": false
+        },
+        {
+          "start": "ctrl.state.out[0]$_DFF_P_",
+          "end": "resp_val (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -0.02,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[0]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[2]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -1.21,
+          "met": false
+        }
+      ]
+    },
+    {
+      "variant": "baseline_2p70",
+      "design": "baseline",
+      "target_ns": 2.7,
+      "wns": -0.0153066,
+      "tns": -0.0153066,
+      "timing_closed": false,
+      "min_period": 2.6753490661694084,
+      "fmax_mhz": 373.783,
+      "stdcell_area": 4339.16,
+      "stdcell_count": 491,
+      "seq_count": 35,
+      "repair_buf_count": 142,
+      "repair_buf_area": 1198.65,
+      "wirelength_um": 7384,
+      "total_power_mw": 2.9654,
+      "setup_violations": 1,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[11]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.02,
+          "met": true
+        },
+        {
+          "start": "dpath.b_reg.out[0]$_DFFE_PP_",
+          "end": "resp_msg[15] (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -0.02,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[11]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.02,
+          "met": true
+        }
+      ]
+    },
+    {
+      "variant": "control_2p70",
+      "design": "control",
+      "target_ns": 2.7,
+      "wns": 0.146131,
+      "tns": 0,
+      "timing_closed": true,
+      "min_period": 2.553867449171653,
+      "fmax_mhz": 391.563,
+      "stdcell_area": 3659.76,
+      "stdcell_count": 438,
+      "seq_count": 35,
+      "repair_buf_count": 89,
+      "repair_buf_area": 825.792,
+      "wirelength_um": 6567,
+      "total_power_mw": 2.3521900000000002,
+      "setup_violations": 0,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[0]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[0]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.15,
+          "met": true
+        },
+        {
+          "start": "ctrl.state.out[2]$_DFF_P_",
+          "end": "resp_val (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": 0.96,
+          "met": true
+        },
+        {
+          "start": "dpath.b_reg.out[0]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[0]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.15,
+          "met": true
+        }
+      ]
+    },
+    {
+      "variant": "baseline_2p60",
+      "design": "baseline",
+      "target_ns": 2.6,
+      "wns": -0.142372,
+      "tns": -0.560185,
+      "timing_closed": false,
+      "min_period": 2.577226594916678,
+      "fmax_mhz": 388.014,
+      "stdcell_area": 4468.04,
+      "stdcell_count": 500,
+      "seq_count": 35,
+      "repair_buf_count": 151,
+      "repair_buf_area": 1300,
+      "wirelength_um": 7729,
+      "total_power_mw": 3.18988,
+      "setup_violations": 5,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[14]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.02,
+          "met": true
+        },
+        {
+          "start": "dpath.a_reg.out[3]$_DFFE_PP_",
+          "end": "resp_msg[15] (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -0.14,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[14]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.02,
+          "met": true
+        }
+      ]
+    },
+    {
+      "variant": "control_2p60",
+      "design": "control",
+      "target_ns": 2.6,
+      "wns": 0.055383,
+      "tns": 0,
+      "timing_closed": true,
+      "min_period": 2.544619910124025,
+      "fmax_mhz": 392.986,
+      "stdcell_area": 3759.86,
+      "stdcell_count": 446,
+      "seq_count": 35,
+      "repair_buf_count": 97,
+      "repair_buf_area": 910.874,
+      "wirelength_um": 6626,
+      "total_power_mw": 2.47628,
+      "setup_violations": 0,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[15]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.06,
+          "met": true
+        },
+        {
+          "start": "ctrl.state.out[2]$_DFF_P_",
+          "end": "resp_val (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": 0.88,
+          "met": true
+        },
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[15]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.06,
+          "met": true
+        }
+      ]
+    },
+    {
+      "variant": "baseline_2p50",
+      "design": "baseline",
+      "target_ns": 2.5,
+      "wns": -0.11876,
+      "tns": -1.8242,
+      "timing_closed": false,
+      "min_period": 2.594114473083468,
+      "fmax_mhz": 385.488,
+      "stdcell_area": 4690.75,
+      "stdcell_count": 508,
+      "seq_count": 35,
+      "repair_buf_count": 159,
+      "repair_buf_area": 1390.08,
+      "wirelength_um": 8124,
+      "total_power_mw": 3.62736,
+      "setup_violations": 40,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[0]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.09,
+          "met": false
+        },
+        {
+          "start": "dpath.a_reg.out[2]$_DFFE_PP_",
+          "end": "resp_msg[15] (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -0.12,
+          "met": false
+        },
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[0]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.09,
+          "met": false
+        }
+      ]
+    },
+    {
+      "variant": "control_2p50",
+      "design": "control",
+      "target_ns": 2.5,
+      "wns": 0.022665,
+      "tns": 0,
+      "timing_closed": true,
+      "min_period": 2.4773324084625674,
+      "fmax_mhz": 403.66,
+      "stdcell_area": 3828.67,
+      "stdcell_count": 453,
+      "seq_count": 35,
+      "repair_buf_count": 104,
+      "repair_buf_area": 963.424,
+      "wirelength_um": 6772,
+      "total_power_mw": 2.5703300000000002,
+      "setup_violations": 0,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[11]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.02,
+          "met": true
+        },
+        {
+          "start": "ctrl.state.out[2]$_DFF_P_",
+          "end": "resp_val (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": 0.77,
+          "met": true
+        },
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[11]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": 0.02,
+          "met": true
+        }
+      ]
+    },
+    {
+      "variant": "baseline_2p40",
+      "design": "baseline",
+      "target_ns": 2.4,
+      "wns": -0.253696,
+      "tns": -7.14006,
+      "timing_closed": false,
+      "min_period": 2.6401315841581545,
+      "fmax_mhz": 378.769,
+      "stdcell_area": 4799.6,
+      "stdcell_count": 518,
+      "seq_count": 35,
+      "repair_buf_count": 169,
+      "repair_buf_area": 1467.66,
+      "wirelength_um": 8626,
+      "total_power_mw": 3.85797,
+      "setup_violations": 45,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[6]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.24,
+          "met": false
+        },
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "resp_msg[14] (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -0.25,
+          "met": false
+        },
+        {
+          "start": "dpath.a_reg.out[4]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[6]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.24,
+          "met": false
+        }
+      ]
+    },
+    {
+      "variant": "control_2p40",
+      "design": "control",
+      "target_ns": 2.4,
+      "wns": -0.00655853,
+      "tns": -0.0301275,
+      "timing_closed": false,
+      "min_period": 2.4065593180773517,
+      "fmax_mhz": 415.531,
+      "stdcell_area": 4177.76,
+      "stdcell_count": 489,
+      "seq_count": 35,
+      "repair_buf_count": 138,
+      "repair_buf_area": 1213.66,
+      "wirelength_um": 7449,
+      "total_power_mw": 2.94818,
+      "setup_violations": 7,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[13]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[15]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.01,
+          "met": false
+        },
+        {
+          "start": "ctrl.state.out[2]$_DFF_P_",
+          "end": "resp_val (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": 0.74,
+          "met": true
+        },
+        {
+          "start": "dpath.b_reg.out[13]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[15]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.01,
+          "met": false
+        }
+      ]
+    },
+    {
+      "variant": "baseline_2p30",
+      "design": "baseline",
+      "target_ns": 2.3,
+      "wns": -0.3391,
+      "tns": -11.6555,
+      "timing_closed": false,
+      "min_period": 2.6064473080612203,
+      "fmax_mhz": 383.664,
+      "stdcell_area": 4894.69,
+      "stdcell_count": 528,
+      "seq_count": 35,
+      "repair_buf_count": 179,
+      "repair_buf_area": 1546.48,
+      "wirelength_um": 9312,
+      "total_power_mw": 4.24784,
+      "setup_violations": 47,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[11]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.31,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[0]$_DFFE_PP_",
+          "end": "resp_msg[15] (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": -0.34,
+          "met": false
+        },
+        {
+          "start": "dpath.b_reg.out[5]$_DFFE_PP_",
+          "end": "dpath.a_reg.out[11]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.31,
+          "met": false
+        }
+      ]
+    },
+    {
+      "variant": "control_2p30",
+      "design": "control",
+      "target_ns": 2.3,
+      "wns": -0.0293641,
+      "tns": -0.304991,
+      "timing_closed": false,
+      "min_period": 2.329362546645485,
+      "fmax_mhz": 429.302,
+      "stdcell_area": 4360.43,
+      "stdcell_count": 495,
+      "seq_count": 35,
+      "repair_buf_count": 143,
+      "repair_buf_area": 1236.19,
+      "wirelength_um": 7584,
+      "total_power_mw": 3.24493,
+      "setup_violations": 19,
+      "cp_start": "ctrl.state.out[2]$_DFF_P_",
+      "cp_end": "ctrl.state.out[2]$_DFF_P_",
+      "setup_paths": [
+        {
+          "start": "dpath.b_reg.out[2]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[8]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.03,
+          "met": false
+        },
+        {
+          "start": "ctrl.state.out[2]$_DFF_P_",
+          "end": "resp_val (output port clocked by vclk_core_clock)",
+          "group": "vclk_core_clock",
+          "type": "max",
+          "slack_ns": 0.64,
+          "met": true
+        },
+        {
+          "start": "dpath.b_reg.out[2]$_DFFE_PP_",
+          "end": "dpath.b_reg.out[8]$_DFFE_PP_",
+          "group": "core_clock",
+          "type": "max",
+          "slack_ns": -0.03,
+          "met": false
+        }
+      ]
+    }
+  ]
+}
