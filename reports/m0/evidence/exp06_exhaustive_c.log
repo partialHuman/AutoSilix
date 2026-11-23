@@ -1,0 +1,3 @@
+pairs checked: 4294967296
+mismatches: 0
+coverage: a<b cases=2147450880, a<b with no low-byte borrow=1073725440, a>=b with low-byte borrow (borrow-in exercised)=1065369600

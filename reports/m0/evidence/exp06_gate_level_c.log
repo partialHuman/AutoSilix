@@ -1,0 +1,11 @@
+[PASS] S0 random power-up + reset recovery (64 trials), outputs input-independent
+[PASS] S1 directed: 26 cases
+[PASS] S2 backpressure (40 cycles) with req_val held high: 6 cases
+[PASS] S3 chained requests with held req_val: 6 pairs
+[PASS] S4 reset at every cycle offset (incl. DONE/pending response): 162 resets, reset+req_val, reset+resp_rdy
+[PASS] S5 randomized operands + handshake timing: 10000 transactions
+[PASS] S6 dense sweep (ha,hb in {0,1,2} x all 8-bit low pairs): 589824 transactions
+[PASS] S7 boundary cross product: 144 transactions
+
+TOTAL cycles simulated: 51963047 | requests accepted: 600500 | responses delivered: 600337 | latency checks: 600337 | stability checks: 24557 | reset cycles: 341
+ALL GATE-LEVEL CHECKS PASSED

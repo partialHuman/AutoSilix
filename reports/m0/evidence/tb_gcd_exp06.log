@@ -1,0 +1,11 @@
+=== AutoSilix Exp06 Verilog Testbench Started ===
+[PASS] Directed & corner cases complete: 26 cases
+[PASS] Backpressure (40 cycles, req_val held high) complete: 6 cases
+[PASS] Chained requests complete: 6 pairs
+[PASS] Reset scenarios complete: 164
+[PASS] Boundary cross product complete: 144 pairs
+Running 1000 randomized vectors with random handshake timing...
+[PASS] 1000 randomized vectors complete with 0 errors
+Monitor: 1514 accepted, 1351 responses, 1351 latency checks, 2412 stability checks, 248 reset cycles
+=== ALL TESTS PASSED: 26 directed, 6 backpressure, 6 chained, 164 reset, 144 boundary, 1000 random ===
+experiments/gcd/exp06/tb_gcd_exp06.v:595: $finish called at 34421720000 (1ps)

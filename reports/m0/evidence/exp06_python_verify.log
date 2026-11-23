@@ -1,0 +1,11 @@
+=== AutoSilix Exp06 Python-model verification (model of gcd.v, not the RTL) ===
+[PASS] directed cases:           26
+[PASS] backpressure cases:       6
+[PASS] chained request pairs:    6
+[PASS] reset scenarios:          162
+[PASS] boundary cross product:   144
+[PASS] randomized vectors:       10000
+[PASS] exhaustive 8-bit pairs:   65536
+       monitor: 76050 accepted, 75887 responses, 75887 latency checks, 24167 stability checks, 247 reset cycles, 6408825 pipe-copy checks
+       clock cycles simulated: 13087071
+=== ALL EXP06 MODEL CHECKS PASSED ===

@@ -1,0 +1,9 @@
+AutoSilix M0 File SHA-256 Hashes
+================================
+
+7330ee37a6d4f8ab6ad4b5829a35a347c996ac32e1cfcd052352ecff2705eb91  19545 bytes  experiments/gcd/baseline/gcd_original.v
+a691cbaf70e61f84a80fe0f1453606e960bf4d1ed411d2d06f928e767690e0f5  18790 bytes  experiments/gcd/baseline_control/gcd.v
+660844db60b5722005fce0e9947a8d90369dc018bc4ee21834f08fb88373551e  6806 bytes  experiments/gcd/exp06/gcd.v
+b78ca1765d491b55246cade03476920c5d6ebd03bd0a145d1e504ea28a9c5280  65749 bytes  experiments/gcd/baseline/orfs_work/results/sky130hd/gcd/base/1_2_yosys.v
+983dee88419ff600de8f4cf6e20d7397a1a396212a8160356f97fa401c0c2e58  68701 bytes  experiments/gcd/baseline_control/orfs_work/results/sky130hd/gcd/base/1_2_yosys.v
+8d3ed9444646202135c1229e5df3093a18992edbaae911bcb0c49a732a473ec5  66552 bytes  experiments/gcd/exp06/orfs_work/results/sky130hd/gcd_exp06/base/1_2_yosys.v

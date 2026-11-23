@@ -43,6 +43,11 @@ orfs_work/
 !tests/fixtures/**/*.log
 !tests/fixtures/**/*.rpt
 
+# Keep review and milestone reports and evidence
+!reports/**
+!reports/**/*.log
+!reports/**/*.rpt
+
 # IDE & Editor files
 .vscode/
 .idea/
