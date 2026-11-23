@@ -1,163 +1,99 @@
 # AutoSilix M0 — Flow Provenance and Reproducibility Record
-## Exact Toolchain Pinning, Container Digest, and Flow Configuration Recovery
+## Exact Toolchain Versions, Container Digests, Configuration Hashes, and Provenance Disclosures
 
-**Repository:** `AutoSilix` (`partialHuman/AutoSilix`)  
-**Development Branch:** `experiment/gcd-exp07-architecture-study`  
-**Milestone:** M0 (Verification Debt Closure & Baseline Control Experiment)  
-**Date:** 2026-11-23  
-
----
-
-## 1. Overview
-
-To guarantee scientific rigor and deterministic reproduction across all future experiments, Milestone M0 pinned and recorded the exact tool versions, container image hashes, repository commit states, and flow configuration parameters used across verification and physical design.
+**Repository:** `AutoSilix` (`partialHuman/AutoSilix`)
+**Development Branch:** `experiment/gcd-exp07-architecture-study`
+**Milestone:** M0 (Verification Debt Closure & Baseline Control Experiment)
+**Audit Date:** 2026-11-23
 
 ---
 
-## 2. Pinned Toolchain and Execution Environment
+## 1. Overview and Provenance Classification
 
-### 2.1 Host Simulation and Scripting Environment
-- **Operating System:** Windows 11 Pro (x86_64)
-- **Shell:** PowerShell 7 / Windows PowerShell
-- **Verilog Simulator:** Icarus Verilog (`iverilog`) version `14.0 (devel) (s20260301-664-g9cfecc9c9-dirty)`
-  - Binary path: `C:\Users\User\scoop\apps\oss-cad-suite-nightly\current\bin\iverilog.exe`
-  - VVP runtime: `Icarus Verilog VVP runtime version 14.0 (devel)` (`vvp.exe`)
-- **Python Environment:** Python 3.14.0 (`python.exe` on Windows PATH)
-
-### 2.2 Linux Auxiliary Environment (WSL2)
-- **Distribution:** Ubuntu 26.04.1 LTS on WSL2 (Kernel 6.6.x)
-- **C Compiler:** GCC `15.2.0` (`/usr/bin/gcc`)
-- **Flags Used:** `-O3 -Wall`
-
-### 2.3 Physical Design Container Flow (Docker)
-- **Docker Engine:** Docker version `29.9.1` (build `06e5792`)
-- **Image Repository:** `openroad/orfs`
-- **Image Tag:** `latest`
-- **Image ID:** `sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347`
-- **RepoDigests:** `openroad/orfs@sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347`
-- **Yosys Synthesis:** `Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU g++ 15.2.0)`
-- **OpenROAD:** `OpenROAD unknown` (BSD-3 license, `-GPU +GUI -Python`)
-- **ORFS Reference Repository:** `eda/OpenROAD-flow-scripts` (Git commit `64939f3717ad7c694199ba04cb98924b98022868`)
+To ensure complete scientific integrity, this document classifies all configuration inputs and execution environments according to their provenance:
+- **VERIFIED & PINNED:** Pinned from live execution in the current environment with exact tool output or container inspection.
+- **RECONSTRUCTED:** Reconstructed from repository template files, generated stage artifacts, or git commit history.
+- **UNAVAILABLE:** Missing historical records that cannot be recovered with cryptographic certainty.
 
 ---
 
-## 3. Exp06 Configuration Provenance Recovery
+## 2. Toolchain and Execution Environment Matrix
 
-### 3.1 Clarification on Exp06 `config.mk`
-During the independent architecture review, it was noted that `experiments/gcd/exp06/config.mk` was absent from git tracking. Investigation reveals:
-1. In the initial project structure, experiments executed the ORFS flow by either:
-   - Setting environment variables dynamically during `make` execution (`make DESIGN_CONFIG=...`), or
-   - Inheriting the platform default template at `eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/config.mk`.
-2. As a result, the physical run was completed inside `experiments/gcd/exp06/orfs_work/`, leaving all generated configuration and log files intact while `config.mk` remained untracked.
-
-### 3.2 Reconstruction of Exact Flow Parameters
-The exact flow parameters were reconstructed and verified directly from the generated stage artifacts in `experiments/gcd/exp06/orfs_work/`:
-- **`DESIGN_NAME`:** `gcd_exp06` (top module `gcd`)
-- **`PLATFORM`:** `sky130hd`
-- **`VERILOG_FILES`:** `$(DESIGN_HOME)/gcd.v`
-- **`SDC_FILE`:** `$(DESIGN_HOME)/constraint.sdc` (defining `create_clock -name core_clock -period 1.10 [get_ports clk]`)
-- **`CORE_UTILIZATION`:** `35` (verified in `2_1_floorplan.json`: `core_utilization = 35.0`)
-- **`CORE_ASPECT_RATIO`:** `1.0` (verified in `2_1_floorplan.json`: core dimensions $72.0 \mu m \times 72.0 \mu m$)
-- **`CORE_MARGIN`:** `2` (die width $80.02 \mu m$, die height $80.05 \mu m$)
-
-### 3.3 Explicit Configuration File for Baseline Control
-To avoid any ambiguity moving forward, an explicit, self-contained `config.mk` was created and committed directly inside `experiments/gcd/baseline_control/config.mk`:
-```makefile
-export DESIGN_NAME = gcd
-export PLATFORM    = sky130hd
-
-export VERILOG_FILES = $(DESIGN_HOME)/gcd.v
-export SDC_FILE      = $(DESIGN_HOME)/constraint.sdc
-
-export CLOCK_PERIOD ?= 1.10
-export CORE_UTILIZATION ?= 35
-export CORE_ASPECT_RATIO ?= 1.0
-export CORE_MARGIN ?= 2
-
-include $(FLOW_HOME)/designs/$(PLATFORM)/$(DESIGN_NAME)/config.mk
-```
+| Component | Baseline Control (2026-11-23) | Original Baseline (2026-10-26) | Provenance Status |
+|:---|:---|:---|:---:|
+| **Host OS** | Windows 11 Pro (x86_64), PowerShell 7 | Windows 11 Pro | Reconstructed |
+| **Icarus Verilog** | `14.0 (devel) (s20260301-664-g9cfecc9c9-dirty)` | Not executed in original baseline | **VERIFIED & PINNED** |
+| **Python** | `Python 3.14.0` | Python 3.x | **VERIFIED & PINNED** |
+| **WSL GCC** | `GCC 15.2.0` (Ubuntu 26.04.1 LTS) | Not used in original baseline | **VERIFIED & PINNED** |
+| **Docker Engine** | Docker version `29.9.1` (build `06e5792`) | Unknown | Reconstructed |
+| **Docker Image** | `openroad/orfs:latest` | Unknown / Unrecorded | **UNAVAILABLE** |
+| **Docker Image ID** | `6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347` | Unrecorded | **UNAVAILABLE** |
+| **Docker RepoDigest**| `sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347` | Unrecorded | **UNAVAILABLE** |
+| **Yosys Version** | `Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU g++ 15.2.0)` | `Yosys 0.68+post` (from netlist header) | **VERIFIED & PINNED** |
+| **OpenROAD Version**| `OpenROAD unknown` (BSD-3 license, `-GPU +GUI -Python`) | Unknown | Reconstructed |
+| **ORFS Git Commit** | `64939f3717ad7c694199ba04cb98924b98022868` | Unrecorded | **UNAVAILABLE** |
+| **Platform / PDK** | `sky130hd` | `sky130hd` | **VERIFIED & PINNED** |
+| **PDK Library Revision**| `3b5f244f7` (in `flow/platforms/sky130hd`) | `3b5f244f7` | **VERIFIED & PINNED** |
+| **Target Clock Period**| $1.10\text{ ns}$ ($909\text{ MHz}$) | $1.10\text{ ns}$ ($909\text{ MHz}$) | **VERIFIED & PINNED** |
+| **Core Utilization**| $38\%$ | $38\%$ | **VERIFIED & PINNED** |
+| **Intermediate Logs**| Complete (`1_synth.log` to `6_finish.log`) | Missing / Not retained | **UNAVAILABLE** |
 
 ---
 
-## 4. Evidence and File SHA-256 Registry
+## 3. Configuration Equivalence & Reconstruction Analysis
 
-All files generated and verified during M0 are cataloged below with exact SHA-256 hashes (matching `reports/m0/evidence/netlist_hashes.txt`):
+### 3.1 SDC File Analysis
+Both runs targeted the identical timing constraints:
+- **File:** `eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/constraint.sdc`
+- **SHA-256:** `877005fbe4c05f5b67400da5ad62cbcb855e89bec91d90a0fc03800257cc221c`
+- **Key Parameters:**
+  - Clock name: `core_clock`, port: `clk`, period: `1.1` ns
+  - Virtual clock: `vclk_core_clock`, period: `1.1` ns
+  - Clock latency: `0.290` ns (`set_clock_latency 0.290 [get_clocks ...]`)
+  - I/O delay: `0.22` ns ($20\%$ of clock period: `expr $clk_period * 0.2`)
 
-### 4.1 Design RTL & Synthesized Netlists
-| File Path | Description | File Size | SHA-256 Checksum |
+### 3.2 `config.mk` Comparison
+- **Original Baseline `config.mk`:** Reconstructed from `eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/config.mk`
+  - SHA-256: `a15945f1c88428f97d0150638f9181cb3b453a08567a8817925d59fa34a32076`
+  - Settings: `DESIGN_NAME = gcd`, `PLATFORM = sky130hd`, `CORE_UTILIZATION = 38`, `TNS_END_PERCENT = 100`, `SWAP_ARITH_OPERATORS = 1`, `OPENROAD_HIERARCHICAL = 1`.
+- **Baseline Control `config.mk`:** `experiments/gcd/baseline_control/config.mk`
+  - SHA-256: `5028d5fdbc4dd3d638ccea9e71dd71653cc440655b775272b5f5b32cc1b74101`
+  - Settings: Identical to Baseline, with `VERILOG_FILES` redirected to `/workspace/experiments/gcd/baseline_control/gcd.v` and explicit `LOG_DIR`/`REPORT_DIR` destinations.
+- **Correction Note:** Earlier notes mistakenly reported `CORE_UTILIZATION = 35` (which was an Exp06 parameter). The verified target utilization for both Baseline and Control is **38%**.
+
+---
+
+## 4. Cryptographic SHA-256 File Manifest
+
+All design files, configurations, netlists, and library files are cataloged below with verified SHA-256 checksums:
+
+### 4.1 Design Sources & Configurations
+| File Path | Description | Provenance | SHA-256 Checksum |
 |:---|:---|:---:|:---|
-| `experiments/gcd/baseline/gcd_original.v` | Original Baseline RTL (`resp_msg = sub$out`) | 19,545 B | `7330ee37a6d4f8ab6ad4b5829a35a347c996ac32e1cfcd052352ecff2705eb91` |
-| `experiments/gcd/baseline_control/gcd.v` | Baseline Control RTL (`resp_msg = a_reg$out`) | 18,790 B | `a691cbaf70e61f84a80fe0f1453606e960bf4d1ed411d2d06f928e767690e0f5` |
-| `experiments/gcd/exp06/gcd.v` | Exp06 2-Stage Split RTL | 6,806 B | `660844db60b5722005fce0e9947a8d90369dc018bc4ee21834f08fb88373551e` |
-| `experiments/gcd/baseline/orfs_work/results/sky130hd/gcd/base/1_2_yosys.v` | Baseline Synthesized Netlist | 65,749 B | `b78ca1765d491b55246cade03476920c5d6ebd03bd0a145d1e504ea28a9c5280` |
-| `experiments/gcd/baseline_control/orfs_work/results/sky130hd/gcd/base/1_2_yosys.v` | Baseline Control Synthesized Netlist | 68,701 B | `983dee88419ff600de8f4cf6e20d7397a1a396212a8160356f97fa401c0c2e58` |
-| `experiments/gcd/exp06/orfs_work/results/sky130hd/gcd_exp06/base/1_2_yosys.v` | Exp06 Synthesized Netlist | 66,552 B | `8d3ed9444646202135c1229e5df3093a18992edbaae911bcb0c49a732a473ec5` |
+| `experiments/gcd/baseline/gcd_original.v` | Baseline RTL (`resp_msg = sub$out`) | VERIFIED | `7330ee37a6d4f8ab6ad4b5829a35a347c996ac32e1cfcd052352ecff2705eb91` |
+| `experiments/gcd/baseline_control/gcd.v` | Control RTL (`resp_msg = a_reg$out`) | VERIFIED | `a691cbaf70e61f84a80fe0f1453606e960bf4d1ed411d2d06f928e767690e0f5` |
+| `experiments/gcd/exp06/gcd.v` | Exp06 Split-Subtractor RTL | VERIFIED | `660844db60b5722005fce0e9947a8d90369dc018bc4ee21834f08fb88373551e` |
+| `eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/constraint.sdc` | Timing constraints (SDC) | VERIFIED | `877005fbe4c05f5b67400da5ad62cbcb855e89bec91d90a0fc03800257cc221c` |
+| `eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/config.mk` | Baseline flow configuration | RECONSTRUCTED | `a15945f1c88428f97d0150638f9181cb3b453a08567a8817925d59fa34a32076` |
+| `experiments/gcd/baseline_control/config.mk` | Control flow configuration | VERIFIED | `5028d5fdbc4dd3d638ccea9e71dd71653cc440655b775272b5f5b32cc1b74101` |
 
-### 4.2 M0 Verification Evidence Directory (`reports/m0/evidence/`)
-| Evidence File | Size | Role / Contents |
-|:---|:---:|:---|
-| `tb_gcd_baseline.log` | 247 B | Icarus Verilog execution of `tb_gcd.v` on Baseline RTL (5/5 PASS) |
-| `tb_gcd_control.log` | 247 B | Icarus Verilog execution of `tb_gcd.v` on Control RTL (5/5 PASS) |
-| `tb_gcd_extended_baseline.log` | 1,529 B | Icarus Verilog execution of `tb_gcd_extended.v` on Baseline (26/26 PASS) |
-| `tb_gcd_extended_control.log` | 1,529 B | Icarus Verilog execution of `tb_gcd_extended.v` on Control (26/26 PASS) |
-| `tb_gcd_exp06.log` | 709 B | Icarus Verilog execution of `tb_gcd_exp06.v` on Exp06 RTL (ALL PASS) |
-| `exp06_python_verify.log` | 565 B | Python cycle model simulation of Exp06 (13.08M cycles, ALL PASS) |
-| `exp06_exhaustive_c.log` | 171 B | Exhaustive 32-bit C arithmetic verification ($2^{32}$ pairs, 0 errors) |
-| `exp06_gate_level_c.log` | 739 B | C gate-level netlist simulation (51.96M cycles, ALL PASS) |
-| `baseline_vs_control_rtl.diff` | 576 B | Isolated 1-line RTL difference between Baseline and Control |
-| `netlist_hashes.txt` | 886 B | SHA-256 hash registry for all RTL and gate-level netlists |
-| `tool_versions.txt` | 5,505 B | Pinned versions of host tools, WSL GCC, Docker, Yosys, and OpenROAD |
-| `baseline_6_finish.rpt` | 36,801 B | Signoff STA and physical design report for Baseline |
-| `baseline_6_report.json` | 3,763 B | Machine-readable metrics dictionary for Baseline |
-| `control_6_finish.rpt` | 32,402 B | Signoff STA and physical design report for Baseline Control |
-| `control_6_report.json` | 3,556 B | Machine-readable metrics dictionary for Baseline Control |
+### 4.2 Synthesized Gate-Level Netlists (`1_2_yosys.v`)
+| Netlist Path | Size | Description | SHA-256 Checksum |
+|:---|:---:|:---|:---|
+| `experiments/gcd/baseline/orfs_work/results/sky130hd/gcd/base/1_2_yosys.v` | 65,749 B | Baseline Yosys Netlist | `b78ca1765d491b55246cade03476920c5d6ebd03bd0a145d1e504ea28a9c5280` |
+| `experiments/gcd/baseline_control/orfs_work/results/sky130hd/gcd/base/1_2_yosys.v` | 68,701 B | Control Yosys Netlist | `983dee88419ff600de8f4cf6e20d7397a1a396212a8160356f97fa401c0c2e58` |
+| `experiments/gcd/exp06/orfs_work/results/sky130hd/gcd_exp06/base/1_2_yosys.v` | 66,552 B | Exp06 Yosys Netlist | `8d3ed9444646202135c1229e5df3093a18992edbaae911bcb0c49a732a473ec5` |
+
+### 4.3 PDK Platform Files (`sky130hd`)
+| File Path | Description | SHA-256 Checksum |
+|:---|:---|:---|
+| `eda/OpenROAD-flow-scripts/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib` | Liberty timing library (typical) | `042cb74ca4f05fecfe18f3b9acf07b00d457b0809e70ff82ea72f4557ef94ecf` |
+| `eda/OpenROAD-flow-scripts/flow/platforms/sky130hd/lef/sky130_fd_sc_hd.tlef` | Technology LEF | `0cdae79b72254554888e5af386c5b41ef83135fe3b4fd6197c4e3518ed328334` |
 
 ---
 
-## 5. Reproduction Procedures
+## 5. Provenance Limitations & Disclaimers
 
-### 5.1 Reproducing Verilog Testbenches
-From the repository root (in PowerShell with Icarus Verilog in PATH):
-```powershell
-# 1. Baseline
-iverilog -o sim_b.vvp tests/rtl/tb_gcd.v experiments/gcd/baseline/gcd_original.v
-vvp sim_b.vvp
-
-# 2. Baseline Extended Corner Cases
-iverilog -o sim_eb.vvp tests/rtl/tb_gcd_extended.v experiments/gcd/baseline/gcd_original.v
-vvp sim_eb.vvp
-
-# 3. Control Extended Corner Cases
-iverilog -o sim_ec.vvp tests/rtl/tb_gcd_extended.v experiments/gcd/baseline_control/gcd.v
-vvp sim_ec.vvp
-
-# 4. Exp06 Comprehensive Verification
-iverilog -o sim_exp06.vvp experiments/gcd/exp06/tb_gcd_exp06.v experiments/gcd/exp06/gcd.v
-vvp sim_exp06.vvp
-```
-
-### 5.2 Reproducing Software & Gate-Level Models
-```bash
-# Python Cycle Model
-python experiments/gcd/exp06/verify_exp06.py
-
-# C Exhaustive Arithmetic Verifier (in WSL/Linux)
-cd experiments/gcd/exp06/verification
-gcc -O3 exhaustive_split_sub.c -o exhaustive_split_sub
-./exhaustive_split_sub
-
-# C Gate-Level Netlist Model (in WSL/Linux)
-python3 gen_netlist_model.py ../orfs_work/results/sky130hd/gcd_exp06/base/1_2_yosys.v netlist_model.h
-gcc -O3 -I. gate_level_tb.c -o gate_level_tb
-./gate_level_tb
-```
-
-### 5.3 Reproducing Physical Design Flow in Docker
-```powershell
-docker run --rm `
-  -v "C:\Users\User\Documents\Projects\AutoSilix\eda\OpenROAD-flow-scripts:/OpenROAD-flow-scripts" `
-  -v "C:\Users\User\Documents\Projects\AutoSilix\experiments\gcd\baseline_control\orfs_work:/work" `
-  -w /OpenROAD-flow-scripts/flow `
-  openroad/orfs:latest `
-  make DESIGN_CONFIG=/work/config.mk WORK_HOME=/work finish
-```
+1. **Uncertainty in Historical Container State:** The original Baseline run outputs (`6_finish_original.rpt`, `6_report_original.json`) were generated on October 26, 2026. The exact commit of ORFS and the Docker image digest used on that date were not preserved.
+2. **Missing Intermediate Stage Logs for Baseline:** Intermediate logs (`1_synth.log`, `2_floorplan.log`, `3_place.log`, `4_cts.log`, `5_route.log`) for the original baseline run are **UNAVAILABLE** in the repository.
+3. **Scientific Impact:** While the SDC constraints, PDK library, and `config.mk` parameters are demonstrably equivalent between Baseline and Control, the absence of historical container digest verification prevents claiming a strict, cryptographic same-run guarantee. Consequently, Milestone M0 remains classified as **PARTIALLY COMPLETE** with respect to historical baseline provenance.

@@ -1,10 +1,10 @@
 # AutoSilix M0 — Verification Results Report
 ## Multi-Layer Verification Audit and Testbench Remediation
 
-**Repository:** `AutoSilix` (`partialHuman/AutoSilix`)  
-**Development Branch:** `experiment/gcd-exp07-architecture-study`  
-**Milestone:** M0 (Verification Debt Closure & Baseline Control Experiment)  
-**Date:** 2026-11-23  
+**Repository:** `AutoSilix` (`partialHuman/AutoSilix`)
+**Development Branch:** `experiment/gcd-exp07-architecture-study`
+**Milestone:** M0 (Verification Debt Closure & Baseline Control Experiment)
+**Date:** 2026-11-23
 
 ---
 
@@ -72,7 +72,7 @@ Furthermore, for Case #19 (`one_max`: `a = 1`, `b = 65535`):
 - $65535 - 1 = 65534$ subtractions of 1.
 - Total required cycles: **65,538 clock cycles**.
 
-### 3.3 Testbench Remediation
+### 3.3 Testbench Remediation and Rigorous Audit
 The original cap of 5,000 cycles was an arbitrary threshold chosen without considering subtractive convergence bounds on 16-bit integers ($2^{16} - 1 = 65535$).
 
 In `tests/rtl/tb_gcd_extended.v`, the timeout cap was updated to:
@@ -87,6 +87,22 @@ And the waiting loop updated to:
 ```verilog
   while (resp_val !== 1'b1 && cycles < CYCLE_CAP) begin
 ```
+
+#### Audit of Verification Rigor:
+1. **Assertion Strictness Preserved:** Both timeout and value checks remain fatal:
+   ```verilog
+   if (resp_val !== 1'b1) begin
+     $display("TIMEOUT: gcd(%0d,%0d) [%s], expected %0d", a, b, label, expected);
+     $fatal(1);
+   end
+   if (resp_msg !== expected) begin
+     $display("FAIL: gcd(%0d,%0d) [%s], expected %0d, got %0d", a, b, label, expected, resp_msg);
+     $fatal(1);
+   end
+   ```
+2. **No Cases Skipped:** All 26 cases are called explicitly in linear sequence inside the `initial` block. The testbench increments a `passed` counter on each success and reports `EXTENDED TESTS PASSED: 26 cases` before calling `$finish`.
+3. **Bound Suitability:** For 16-bit subtraction, the theoretical worst-case latency is 65,538 cycles ($a=1, b=65535$). A bound of 100,000 cycles provides a sufficient margin ($1.53\times$) for 16-bit subtractive algorithms while remaining well below the 500,000-cycle global watchdog (`#5000000;`).
+4. **Permanent Logging:** Both `reports/m0/evidence/tb_gcd_extended_baseline.log` and `reports/m0/evidence/tb_gcd_extended_control.log` record every individual test case, measured cycle count, and the final 26-case completion banner.
 
 ### 3.4 Outcome
 - **No RTL defect exists** in Baseline or Control.

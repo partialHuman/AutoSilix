@@ -1,28 +1,38 @@
 AutoSilix M0 Tool Versions and Environment
 ===========================================
-Date: 2026-11-23 17:02:45 +05:30
+Date: 2026-11-23 17:21:00 +05:30
 Host OS: Windows 11 (PowerShell 7.6.10)
 
 --- Icarus Verilog (Host Native) ---
 Icarus Verilog version 14.0 (devel) (s20260301-664-g9cfecc9c9-dirty)
-
+VVP runtime: Icarus Verilog VVP runtime version 14.0 (devel)
+Binary: C:\Users\User\scoop\apps\oss-cad-suite-nightly\current\bin\iverilog.exe
 
 --- Python (Host Native) ---
-Python 3.14.7
+Python version: Python 3.14.7
 
 --- WSL GCC ---
-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+WSL Distribution: Ubuntu 26.04.1 LTS
+GCC version: gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
 
---- Docker & ORFS Container ---
-Docker version 29.9.1, build dfc520d
+--- Docker & ORFS Container (Control Run) ---
+Docker version: Docker version 29.9.1, build dfc520d
 Docker Image: openroad/orfs:latest
-Image ID: sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347`nRepoDigests: [openroad/orfs@sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347]
+Docker Image ID: sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347
+RepoDigests: openroad/orfs@sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347
 
 --- Container Flow Binaries ---
-OpenROAD: unknown 
+OpenROAD: OpenROAD unknown (BSD-3 license, -GPU +GUI -Python)
 Yosys: Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU /usr/local/bin/wrapped-cc/g++ 15.2.0)
 
 --- ORFS Git Repository (eda/OpenROAD-flow-scripts) ---
 Commit: 64939f3717ad7c694199ba04cb98924b98022868
 Branch: master
-Status: Clean ( M flow/platforms/sky130hd/rcx_patterns.rules  M flow/scripts/README.md  M flow/scripts/abc_area.script  M flow/scripts/abc_retime.script  M flow/scripts/abc_speed.script  M flow/scripts/abc_speed_gia_only.script  M flow/scripts/cdl.tcl  M flow/scripts/cts.tcl  M flow/scripts/defaults.py  M flow/scripts/deleteNonClkNets.tcl  M flow/scripts/deletePowerNets.tcl  M flow/scripts/deleteRoutingObstructions.tcl  M flow/scripts/density_fill.tcl  M flow/scripts/detail_place.tcl  M flow/scripts/detail_route.tcl  M flow/scripts/escape.sh  M flow/scripts/fillcell.tcl  M flow/scripts/final_connect.tcl  M flow/scripts/final_outputs.tcl  M flow/scripts/final_report.tcl  M flow/scripts/floorplan.tcl  M flow/scripts/floorplan_to_place.tcl  M flow/scripts/flow.sh  M flow/scripts/flow.tcl  M flow/scripts/formal_check.tcl  M flow/scripts/generate-variables-docs.py  M flow/scripts/generate_abstract.tcl  M flow/scripts/global_place.tcl  M flow/scripts/global_place_skip_io.tcl  M flow/scripts/global_route.tcl  M flow/scripts/io_placement.tcl  M flow/scripts/klayout.sh  M flow/scripts/klayout/README.md  M flow/scripts/klayout/src/GenericLayerNameMapper.rb  M flow/scripts/klayout/src/KLayoutLayerMapGenerator.rb  M flow/scripts/klayout/src/KLayoutLayerPropertiesFileGenerator.rb  M flow/scripts/klayout/src/KLayoutTechFileGenerator.rb  M flow/scripts/klayout/src/LEFLayer.rb  M flow/scripts/klayout/src/LEFNamedObject.rb  M flow/scripts/klayout/src/LEFVia.rb  M flow/scripts/klayout/src/LEFViaData.rb  M flow/scripts/klayout/src/gen_klayout_files.sh  M flow/scripts/klayout/test/GenericLayerNameMapperTest.rb  M flow/scripts/klayout/test/KLayoutLayerMapGeneratorTest.rb  M flow/scripts/klayout/test/LEFLayerTest.rb  M flow/scripts/klayout/test/LEFNamedObjectTest.rb  M flow/scripts/klayout/test/LEFViaDataTest.rb  M flow/scripts/klayout/test/LEFViaTest.rb  M flow/scripts/load.tcl  M flow/scripts/macro_place.tcl  M flow/scripts/macro_place_util.tcl  M flow/scripts/mem_dump.py  M flow/scripts/memories/check_blackboxed.tcl  M flow/scripts/memories/detect.py  M flow/scripts/memories/detect_test.py  M flow/scripts/memories/extract_memories.tcl  M flow/scripts/memories/gen_memories.py  M flow/scripts/memories/gen_memories_test.py  M flow/scripts/memories/idiomatic.py  M flow/scripts/memories/idiomatic_test.py  M flow/scripts/memories/schema.py  M flow/scripts/memories/schema_test.py  M flow/scripts/non_stage_variables.py  M flow/scripts/noop.tcl  M flow/scripts/open.tcl  M flow/scripts/pdn.tcl  M flow/scripts/read_liberty.tcl  M flow/scripts/report_metrics.tcl  M flow/scripts/resize.tcl  M flow/scripts/run_command.py  M flow/scripts/save_images.tcl  M flow/scripts/synth.sh  M flow/scripts/synth.tcl  M flow/scripts/synth_canonicalize.tcl  M flow/scripts/synth_metrics.tcl  M flow/scripts/synth_odb.tcl  M flow/scripts/synth_preamble.tcl  M flow/scripts/synth_stdcells.tcl  M flow/scripts/synth_syn.tcl  M flow/scripts/synth_wrap_operators-booth.v  M flow/scripts/synth_wrap_operators.tcl  M flow/scripts/tapcell.tcl  M flow/scripts/util.tcl  M flow/scripts/variables.json  M flow/scripts/variables.mk  M flow/scripts/variables.yaml  M flow/scripts/view_cells.tcl  M flow/scripts/write_def.tcl  M flow/scripts/write_ref_sdc.tcl  M flow/scripts/write_verilog.tcl  M flow/scripts/yaml_to_json.py  M flow/scripts/yosys_keep.tcl  M flow/scripts/yosys_load.tcl  M flow/util/addDummyToLef.py  M flow/util/appendStatsToDb.py  M flow/util/calBuffer.py  M flow/util/calPath.py  M flow/util/cell-veneer/README.md  M flow/util/cell-veneer/lefdef.tcl  M flow/util/cell-veneer/pkgIndex.tcl  M flow/util/cell-veneer/wrap.tcl  M flow/util/cell-veneer/wrap_stdcells.tcl  M flow/util/checkQorMetrics.py  M flow/util/convertDrc.py  M flow/util/correlateRC.py  M flow/util/correlateRCHelper.py  M flow/util/createGallery.py  M flow/util/cred_helper.py  M flow/util/def2stream.py  M flow/util/docker_shell  M flow/util/endpointSlack.py  M flow/util/gallery.json  M flow/util/genElapsedTime.py  M flow/util/genMassive.py  M flow/util/genMetrics.py  M flow/util/genMetrics_test.py  M flow/util/genReport.py  M flow/util/genReportTable.py  M flow/util/generate-vars.sh  M flow/util/generate_klayout_tech.py  M flow/util/makeIssue.sh  M flow/util/open_plots.sh  M flow/util/requirements.in  M flow/util/requirements_lock.txt  M flow/util/uploadMetadata.py  M flow/util/utils.mk  M flow/util/viewDrc.py  M flow/util/viewGuide.py  M flow/util/write_rc.tcl  M flow/util/write_rc_helper.tcl  m tools/kepler-formal ?? flow/platforms/sky130hd/rcx_patterns.rules.bak)
+Platform Tracking Commit: 3b5f244f7 (flow/platforms/sky130hd)
+
+--- Historical Baseline Provenance Status (2026-10-26 Run) ---
+Docker Image Digest: UNAVAILABLE (not recorded with 6_finish_original.rpt)
+ORFS Commit: UNAVAILABLE (not recorded with 6_finish_original.rpt)
+Intermediate Logs: UNAVAILABLE (1_synth.log to 5_route.log not retained in repository)
+SDC Constraints: RECONSTRUCTED from eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/constraint.sdc
+Flow Configuration: RECONSTRUCTED from eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/config.mk
