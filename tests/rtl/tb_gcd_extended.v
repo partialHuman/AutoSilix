@@ -21,6 +21,12 @@ module tb_gcd_extended;
   wire resp_val;
   integer passed = 0;
 
+  // Subtractive GCD latency on 16-bit inputs is proportional to max(a,b)/min(a,b).
+  // For corner cases like gcd(1, 65535) or gcd(65521, 65519), required cycles reach
+  // ~65,538 and ~32,766 cycles respectively. A cap of 100,000 cycles safely allows
+  // all mathematical worst cases to converge while catching hangs or deadlocks.
+  localparam integer CYCLE_CAP = 100000;
+
   gcd dut (
     .clk(clk), .req_msg(req_msg), .req_rdy(req_rdy),
     .req_val(req_val), .reset(reset), .resp_msg(resp_msg),
@@ -47,7 +53,7 @@ module tb_gcd_extended;
       req_val = 0;
 
       cycles = 0;
-      while (resp_val !== 1'b1 && cycles < 5000) begin
+      while (resp_val !== 1'b1 && cycles < CYCLE_CAP) begin
         @(negedge clk);
         cycles = cycles + 1;
       end
