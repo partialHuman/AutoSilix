@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import platform
+import re
 import subprocess
 import threading
 import time
@@ -89,6 +90,15 @@ class ContainerExecutionResult:
     container_name: str = ""
     log_file: str | None = None
     container_state: dict = field(default_factory=dict)
+
+
+def sanitize_stage_name(stage_name: str) -> str:
+    """Sanitize stage name to ensure it forms a valid Docker container name [a-zA-Z0-9_.-]."""
+    if not stage_name:
+        return "stage"
+    sanitized = re.sub(r"[^a-zA-Z0-9_.-]", "_", stage_name)
+    sanitized = sanitized.strip("-._")
+    return sanitized if sanitized else "stage"
 
 
 def classify_exit_code(exit_code: int, oom_killed: bool = False, timed_out: bool = False) -> str:
@@ -418,7 +428,8 @@ class DockerClient:
             extra_mounts=combined_extra,
         )
 
-        container_id = f"autosilix_{stage_name}_{uuid.uuid4().hex[:8]}"
+        clean_stage = sanitize_stage_name(stage_name)
+        container_id = f"autosilix_{clean_stage}_{uuid.uuid4().hex[:8]}"
         docker_cmd: list[str] = ["docker", "run", "--name", container_id]
 
         # Volume mounts

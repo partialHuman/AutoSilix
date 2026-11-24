@@ -150,3 +150,79 @@ def test_unmapped_container_path_rejection(workspace_dir: Path) -> None:
     translator = PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/workspace")
     with pytest.raises(DockerSecurityError, match="is not mapped to any host volume mount"):
         translator.to_host_path("/usr/bin/make")
+
+
+def test_wsl_path_linux_host_no_conversion(workspace_dir: Path) -> None:
+    """Remediation F-04: on Linux hosts, do not convert /mnt/c/... to C:/..."""
+    from unittest.mock import patch
+
+    with patch("platform.system", return_value="Linux"):
+        # On Linux, /mnt/c/... should be treated as a POSIX path, not a Windows drive path
+        with pytest.raises(DockerSecurityError, match="outside host workspace root"):
+            translator = PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/workspace")
+            translator.to_container_path("/mnt/c/some/dir/file.txt")
+
+
+def test_relative_host_path_resolved_against_workspace_root(workspace_dir: Path, tmp_path: Path) -> None:
+    """Remediation F-06: relative host paths resolve against workspace root, not process CWD."""
+    import os
+
+    translator = PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/workspace")
+    other_dir = tmp_path / "other_dir"
+    other_dir.mkdir()
+
+    original_cwd = os.getcwd()
+    try:
+        os.chdir(other_dir)
+        # Even though process CWD is other_dir, relative path 'rtl/gcd.v' must resolve inside workspace
+        container_path = translator.to_container_path("rtl/gcd.v")
+        assert container_path == "/workspace/rtl/gcd.v"
+
+        # Host path validation must also succeed
+        host_path = translator.validate_mount_safety("rtl/gcd.v")
+        assert host_path == (workspace_dir / "rtl" / "gcd.v").resolve()
+    finally:
+        os.chdir(original_cwd)
+
+
+def test_forbidden_container_destinations(workspace_dir: Path, tmp_path: Path) -> None:
+    """Remediation F-05: container destination paths cannot be system roots or traversed."""
+    with pytest.raises(DockerSecurityError, match="Mounting to container root '/' is strictly prohibited"):
+        PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/")
+
+    with pytest.raises(DockerSecurityError, match="Mounting to container system directory"):
+        PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/etc")
+
+    with pytest.raises(DockerSecurityError, match="Mounting to container system directory"):
+        PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/usr")
+
+    extra_pdk = tmp_path / "pdk"
+    extra_pdk.mkdir()
+    with pytest.raises(DockerSecurityError, match="Mounting to container system directory"):
+        PathTranslator(
+            host_workspace_root=workspace_dir,
+            extra_mounts={extra_pdk: "/bin"},
+        )
+
+    with pytest.raises(DockerSecurityError, match="forbidden directory traversal"):
+        PathTranslator(
+            host_workspace_root=workspace_dir,
+            container_workspace_root="/workspace/../etc",
+        )
+
+
+def test_symlink_escaping_boundary_rejected(workspace_dir: Path, tmp_path: Path) -> None:
+    """Remediation F-05 / Boundary Safety: symlinks inside workspace escaping root are rejected."""
+    outside_file = tmp_path / "sensitive_outside.txt"
+    outside_file.write_text("top secret")
+
+    leak_link = workspace_dir / "leak_link.txt"
+    try:
+        leak_link.symlink_to(outside_file)
+    except (OSError, NotImplementedError):
+        pytest.skip("Creating symlinks is not supported or permitted in this environment")
+
+    translator = PathTranslator(host_workspace_root=workspace_dir, container_workspace_root="/workspace")
+    with pytest.raises(DockerSecurityError, match="outside host workspace root"):
+        translator.validate_mount_safety(leak_link)
+

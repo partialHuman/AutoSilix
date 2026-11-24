@@ -383,3 +383,41 @@ def test_from_config(workspace_dir: Path) -> None:
     assert client.container_workspace == "/test_ws"
     assert client.host_workspace_root == workspace_dir.resolve()
     assert client.environment == {"VAR": "val"}
+
+
+def test_sanitize_stage_name() -> None:
+    """Remediation F-07: ensure stage names are sanitized for Docker container names."""
+    from autosilix.docker import sanitize_stage_name
+
+    assert sanitize_stage_name("synth") == "synth"
+    assert sanitize_stage_name("stage/synth:1.0") == "stage_synth_1.0"
+    assert sanitize_stage_name("my stage name") == "my_stage_name"
+    assert sanitize_stage_name("--stage..name--") == "stage..name"
+    assert sanitize_stage_name("") == "stage"
+    assert sanitize_stage_name("---") == "stage"
+
+
+def test_run_container_sanitizes_container_name(workspace_dir: Path) -> None:
+    """Remediation F-07: complex stage names produce valid Docker container names."""
+    client = DockerClient(host_workspace_root=workspace_dir)
+    recorded_name = []
+
+    def mock_popen(cmd, *args, **kwargs):
+        name_idx = cmd.index("--name") + 1
+        recorded_name.append(cmd[name_idx])
+        mock_p = MagicMock()
+        mock_p.returncode = 0
+        mock_p.stdout.readline.side_effect = [""]
+        mock_p.wait.return_value = 0
+        return mock_p
+
+    with patch("subprocess.Popen", side_effect=mock_popen):
+        with patch.object(client, "_inspect_container_state", return_value={"ExitCode": 0}):
+            with patch.object(client, "_remove_container"):
+                client.run_container(command=["true"], stage_name="stage/synth:1.0")
+
+    assert len(recorded_name) == 1
+    assert "/" not in recorded_name[0]
+    assert ":" not in recorded_name[0]
+    assert recorded_name[0].startswith("autosilix_stage_synth_1.0_")
+

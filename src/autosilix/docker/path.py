@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import platform
 import re
 from pathlib import Path
 from typing import Mapping
@@ -28,6 +29,21 @@ FORBIDDEN_WINDOWS_DIR_NAMES: frozenset[str] = frozenset({
     "program files (x86)",
     "system32",
     "winnt",
+})
+
+FORBIDDEN_CONTAINER_DESTINATIONS: frozenset[str] = frozenset({
+    "/",
+    "/etc",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/boot",
+    "/root",
 })
 
 
@@ -63,19 +79,29 @@ def _check_raw_path_forbidden(path: str | Path) -> None:
             )
 
 
-def _normalize_host_path(path: str | Path) -> Path:
-    """Normalize string or Path to a canonical absolute Path, handling WSL paths."""
+def _normalize_host_path(path: str | Path, base_root: Path | None = None) -> Path:
+    """Normalize string or Path to a canonical absolute Path, handling WSL paths.
+
+    If path is relative and base_root is provided, resolves relative to base_root.
+    WSL /mnt/<drive>/... conversion is only performed on Windows host OS.
+    """
     _check_raw_path_forbidden(path)
 
     if isinstance(path, str):
-        # Handle WSL /mnt/<drive>/... conversion to <drive>:/...
-        m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", path)
-        if m:
-            drive = m.group(1).upper()
-            rest = m.group(2)
-            return Path(f"{drive}:/{rest}").resolve()
-        return Path(path).resolve()
+        # Handle WSL /mnt/<drive>/... conversion to <drive>:/... only on Windows!
+        if platform.system() == "Windows":
+            m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", path)
+            if m:
+                drive = m.group(1).upper()
+                rest = m.group(2)
+                return Path(f"{drive}:/{rest}").resolve()
+        p = Path(path)
+        if not p.is_absolute() and base_root is not None:
+            return (base_root / p).resolve()
+        return p.resolve()
     elif isinstance(path, Path):
+        if not path.is_absolute() and base_root is not None:
+            return (base_root / path).resolve()
         return path.resolve()
     else:
         raise TypeError(f"Expected str or Path, got {type(path).__name__}")
@@ -95,12 +121,14 @@ class PathTranslator:
         extra_mounts: Mapping[str | Path, str] | None = None,
     ) -> None:
         self.host_root: Path = self._validate_not_forbidden(_normalize_host_path(host_workspace_root))
-        self.container_root: str = self._normalize_container_path(container_workspace_root)
+        self.container_root: str = self._validate_container_destination(container_workspace_root)
         self.extra_mounts: dict[Path, str] = {}
         if extra_mounts:
             for h_path, c_path in extra_mounts.items():
-                resolved_h = self._validate_not_forbidden(_normalize_host_path(h_path))
-                normalized_c = self._normalize_container_path(c_path)
+                resolved_h = self._validate_not_forbidden(
+                    _normalize_host_path(h_path, base_root=self.host_root)
+                )
+                normalized_c = self._validate_container_destination(c_path)
                 self.extra_mounts[resolved_h] = normalized_c
 
     @staticmethod
@@ -114,6 +142,27 @@ class PathTranslator:
         # Strip trailing slashes, preserving root "/"
         normalized = normalized.rstrip("/")
         return normalized if normalized else "/"
+
+    @classmethod
+    def _validate_container_destination(cls, container_path: str) -> str:
+        """Validate and normalize a container-side mount destination.
+
+        Rejects prohibited container system roots and directory traversal.
+        """
+        normalized = cls._normalize_container_path(container_path)
+        lower = normalized.lower().rstrip("/")
+        if not lower or lower == "":
+            raise DockerSecurityError("Mounting to container root '/' is strictly prohibited")
+        if lower in FORBIDDEN_CONTAINER_DESTINATIONS:
+            raise DockerSecurityError(
+                f"Mounting to container system directory '{normalized}' is strictly prohibited"
+            )
+        segments = [s for s in normalized.split("/") if s]
+        if ".." in segments:
+            raise DockerSecurityError(
+                f"Container destination path '{container_path}' contains forbidden directory traversal"
+            )
+        return normalized
 
     @classmethod
     def _validate_not_forbidden(cls, path: Path) -> Path:
@@ -143,8 +192,8 @@ class PathTranslator:
         # 1. Raw string checks (socket, unix roots, empty)
         _check_raw_path_forbidden(host_path)
 
-        # 2. Canonical resolution
-        resolved = _normalize_host_path(host_path)
+        # 2. Canonical resolution (resolves relative paths against self.host_root)
+        resolved = _normalize_host_path(host_path, base_root=self.host_root)
 
         # 3. Check forbidden system paths
         self._validate_not_forbidden(resolved)

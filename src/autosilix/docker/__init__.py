@@ -9,6 +9,7 @@ from autosilix.docker.client import (
     classify_exit_code,
     get_docker_test_skip_reason,
     is_docker_tests_opted_in,
+    sanitize_stage_name,
 )
 from autosilix.docker.path import PathTranslator
 from autosilix.exceptions import (
@@ -30,6 +31,7 @@ __all__ = [
     "DockerIdentityInfo",
     "ContainerExecutionResult",
     "classify_exit_code",
+    "sanitize_stage_name",
     "ENV_DOCKER_TESTS_OPT_IN",
     "is_docker_tests_opted_in",
     "get_docker_test_skip_reason",
