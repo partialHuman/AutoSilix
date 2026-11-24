@@ -1,4 +1,4 @@
-"""Unit tests for M1.4a metrics schema, data models, and Fmax validation."""
+"""Unit tests for M1.4a metrics schema, data models, unavailable metrics, and SHA-256 validation."""
 
 import json
 
@@ -13,6 +13,11 @@ from autosilix.metrics import (
     RunMetricsManifest,
     compute_effective_fmax,
 )
+from autosilix.metrics.models import validate_sha256_hash
+
+VALID_HASH_A = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+VALID_HASH_B = "1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF1234567890ABCDEF"
+
 
 # =============================================================================
 # 1. Enum Tests
@@ -62,7 +67,7 @@ def test_metric_value_creation_valid():
         status=MeasurementStatus.TOOL_REPORTED,
         stage="synthesis",
         source_file="reports/sky130hd/gcd/base/1_synth.json",
-        source_file_sha256="abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890",
+        source_file_sha256=VALID_HASH_A,
         source_key="synth__design__instance__area__stdcell",
         raw_value=2313.47,
         raw_unit="um^2",
@@ -76,7 +81,7 @@ def test_metric_value_creation_valid():
     assert mv.status == MeasurementStatus.TOOL_REPORTED
     assert mv.stage == "synthesis"
     assert mv.source_file == "reports/sky130hd/gcd/base/1_synth.json"
-    assert mv.source_file_sha256 is not None
+    assert mv.source_file_sha256 == VALID_HASH_A
     assert mv.extraction_timestamp is not None
     assert mv.is_reconstructed is False
 
@@ -140,7 +145,7 @@ def test_metric_value_empty_required_fields():
             source_file="rpt.json",
         )
 
-    with pytest.raises(ValueError, match="Source file must be a non-empty string"):
+    with pytest.raises(ValueError, match="requires source evidence"):
         MetricValue(
             name="clk",
             category=MetricCategory.TIMING,
@@ -152,12 +157,92 @@ def test_metric_value_empty_required_fields():
 
 
 # =============================================================================
-# 3. No Implicit Zero Defaults & Status Semantics
+# 3. Unavailable Metrics Validation Rules & Evidence Requirements
 # =============================================================================
 
 
-def test_rejection_of_implicit_zero_defaults():
-    """Invariant: UNAVAILABLE metrics must have value=None and never 0 or 0.0."""
+def test_unavailable_metric_without_source_file():
+    """Requirement: UNAVAILABLE metrics permit source_file=None (do not fabricate 'N/A')."""
+    mv = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=None,
+        status=MeasurementStatus.UNAVAILABLE,
+        stage="synthesis",
+        source_file=None,
+        notes="Timing analysis not performed at synthesis stage.",
+    )
+    assert mv.source_file is None
+    assert mv.source_file_sha256 is None
+    assert mv.value is None
+    assert mv.status == MeasurementStatus.UNAVAILABLE
+
+
+def test_unavailable_metric_without_source_hash():
+    """Requirement: UNAVAILABLE metrics permit source_file_sha256=None."""
+    mv = MetricValue.create_unavailable(
+        name="total_power",
+        category=MetricCategory.POWER,
+        stage="synthesis",
+        reason="Power dissipation is only measured at signoff after routing.",
+    )
+    assert mv.source_file_sha256 is None
+    assert mv.source_file is None
+    assert mv.value is None
+
+
+def test_unavailable_metric_diagnostic_reason_required():
+    """Requirement: UNAVAILABLE metrics require a meaningful diagnostic reason."""
+    # Reject when notes, validation_status, and description are all None or empty
+    with pytest.raises(ValueError, match="requires a meaningful diagnostic reason"):
+        MetricValue(
+            name="wns",
+            category=MetricCategory.TIMING,
+            value=None,
+            status=MeasurementStatus.UNAVAILABLE,
+            stage="synthesis",
+            source_file=None,
+            notes=None,
+            validation_status=None,
+            description=None,
+        )
+
+    with pytest.raises(ValueError, match="requires a meaningful diagnostic reason"):
+        MetricValue(
+            name="wns",
+            category=MetricCategory.TIMING,
+            value=None,
+            status=MeasurementStatus.UNAVAILABLE,
+            stage="synthesis",
+            source_file=None,
+            notes="   ",
+        )
+
+    # Acceptance with description
+    mv_desc = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=None,
+        status=MeasurementStatus.UNAVAILABLE,
+        stage="synthesis",
+        description="WNS not generated in stage 1.",
+    )
+    assert mv_desc.status == MeasurementStatus.UNAVAILABLE
+
+    # Acceptance with validation_status
+    mv_vs = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=None,
+        status=MeasurementStatus.UNAVAILABLE,
+        stage="synthesis",
+        validation_status="UNAVAILABLE: Flow halted before routing",
+    )
+    assert mv_vs.status == MeasurementStatus.UNAVAILABLE
+
+
+def test_rejection_of_unavailable_with_numeric_values():
+    """Invariant: UNAVAILABLE metrics must have value=None and never 0, 0.0, or numbers."""
     with pytest.raises(ValueError, match="UNAVAILABLE must have value=None"):
         MetricValue(
             name="wns",
@@ -165,7 +250,7 @@ def test_rejection_of_implicit_zero_defaults():
             value=0.0,
             status=MeasurementStatus.UNAVAILABLE,
             stage="synthesis",
-            source_file="1_synth.json",
+            notes="Cannot default to zero",
         )
 
     with pytest.raises(ValueError, match="UNAVAILABLE must have value=None"):
@@ -175,8 +260,90 @@ def test_rejection_of_implicit_zero_defaults():
             value=0,
             status=MeasurementStatus.UNAVAILABLE,
             stage="synthesis",
-            source_file="1_synth.json",
+            notes="Cannot default to zero",
         )
+
+    with pytest.raises(ValueError, match="UNAVAILABLE must have value=None"):
+        MetricValue(
+            name="power",
+            category=MetricCategory.POWER,
+            value=12.5,
+            status=MeasurementStatus.UNAVAILABLE,
+            stage="synthesis",
+            notes="Must be None",
+        )
+
+
+def test_rejection_of_available_metrics_without_required_evidence():
+    """Requirement: Available metrics (MEASURED, TOOL_REPORTED, ESTIMATED) require source evidence
+
+    and CALCULATED metrics require calculation evidence.
+    """
+    # TOOL_REPORTED without source_file
+    with pytest.raises(ValueError, match="requires source evidence"):
+        MetricValue(
+            name="stdcell_area",
+            category=MetricCategory.AREA,
+            value=2313.47,
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="synthesis",
+            source_file=None,
+        )
+
+    with pytest.raises(ValueError, match="requires source evidence"):
+        MetricValue(
+            name="stdcell_area",
+            category=MetricCategory.AREA,
+            value=2313.47,
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="synthesis",
+            source_file="   ",
+        )
+
+    # MEASURED without source_file
+    with pytest.raises(ValueError, match="requires source evidence"):
+        MetricValue(
+            name="delay",
+            category=MetricCategory.TIMING,
+            value=1.5,
+            status=MeasurementStatus.MEASURED,
+            stage="lab",
+            source_file=None,
+        )
+
+    # ESTIMATED without source_file
+    with pytest.raises(ValueError, match="requires source evidence"):
+        MetricValue(
+            name="wire_est",
+            category=MetricCategory.PHYSICAL,
+            value=1000.0,
+            status=MeasurementStatus.ESTIMATED,
+            stage="floorplan",
+            source_file=None,
+        )
+
+    # CALCULATED without formula or source_file
+    with pytest.raises(ValueError, match="requires calculation evidence"):
+        MetricValue(
+            name="comb_cells",
+            category=MetricCategory.AREA,
+            value=187,
+            status=MeasurementStatus.CALCULATED,
+            stage="synthesis",
+            source_file=None,
+            calculation_formula=None,
+        )
+
+    # CALCULATED with calculation_formula and no source_file succeeds
+    calc_ok = MetricValue(
+        name="comb_cells",
+        category=MetricCategory.AREA,
+        value=187,
+        status=MeasurementStatus.CALCULATED,
+        stage="synthesis",
+        calculation_formula="stdcell_count - sequential_cell_count",
+    )
+    assert calc_ok.status == MeasurementStatus.CALCULATED
 
 
 def test_rejection_of_none_value_for_reported_metrics():
@@ -198,7 +365,7 @@ def test_rejection_of_none_value_for_reported_metrics():
             value=None,
             status=MeasurementStatus.CALCULATED,
             stage="synthesis",
-            source_file="1_synth.json",
+            calculation_formula="formula",
         )
 
 
@@ -209,21 +376,185 @@ def test_unavailable_metric_factory():
         category=MetricCategory.POWER,
         stage="synthesis",
         unit="mW",
-        source_file="N/A",
-        description="Total power dissipation",
-        notes="Power analysis requires routed layout and is unavailable at synthesis.",
+        reason="Power analysis requires routed layout and is unavailable at synthesis.",
     )
     assert mv.name == "total_power"
     assert mv.category == MetricCategory.POWER
     assert mv.value is None
     assert mv.unit == "mW"
     assert mv.status == MeasurementStatus.UNAVAILABLE
+    assert mv.source_file is None
+    assert mv.source_file_sha256 is None
     assert "unavailable at synthesis" in mv.notes
 
 
 # =============================================================================
-# 4. Serialization, Deserialization & Round-Trip
+# 4. SHA-256 Validation Tests
 # =============================================================================
+
+
+def test_sha256_hash_validation_valid():
+    """Verify valid 64-character hexadecimal hashes in lowercase, uppercase, and mixed case."""
+    # Functional validator test
+    validate_sha256_hash(None)
+    validate_sha256_hash("a" * 64)
+    validate_sha256_hash("F" * 64)
+    validate_sha256_hash(VALID_HASH_A)
+    validate_sha256_hash(VALID_HASH_B)
+
+    # MetricValue integration test
+    mv = MetricValue(
+        name="area",
+        category=MetricCategory.AREA,
+        value=100.0,
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="synth",
+        source_file="report.json",
+        source_file_sha256=VALID_HASH_B,
+    )
+    assert mv.source_file_sha256 == VALID_HASH_B
+
+
+def test_sha256_hash_validation_invalid_length():
+    """Verify hashes with length != 64 are rejected."""
+    # 63 characters
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 63"):
+        validate_sha256_hash("a" * 63)
+
+    # 65 characters
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 65"):
+        validate_sha256_hash("a" * 65)
+
+    # 32 characters (MD5 length)
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 32"):
+        validate_sha256_hash("a" * 32)
+
+    # Empty string
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 0"):
+        validate_sha256_hash("")
+
+    # In MetricValue constructor
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters"):
+        MetricValue(
+            name="area",
+            category=MetricCategory.AREA,
+            value=100.0,
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="synth",
+            source_file="report.json",
+            source_file_sha256="short_hash",
+        )
+
+
+def test_sha256_hash_validation_invalid_characters():
+    """Verify hashes with non-hexadecimal characters are rejected."""
+    # Non-hex characters like 'g', 'z', symbols, spaces
+    bad_hash_g = "g" * 64
+    with pytest.raises(ValueError, match="contains invalid non-hexadecimal characters"):
+        validate_sha256_hash(bad_hash_g)
+
+    bad_hash_sym = ("a" * 63) + "!"
+    with pytest.raises(ValueError, match="contains invalid non-hexadecimal characters"):
+        validate_sha256_hash(bad_hash_sym)
+
+    bad_hash_space = ("a" * 63) + " "
+    with pytest.raises(ValueError, match="contains invalid non-hexadecimal characters"):
+        validate_sha256_hash(bad_hash_space)
+
+    # Non-string type
+    with pytest.raises(TypeError, match="must be a string or None"):
+        validate_sha256_hash(1234567890)  # type: ignore[arg-type]
+
+
+def test_manifest_source_hash_validation():
+    """Verify RunMetricsManifest validates hashes in source_file_hashes and add_metric."""
+    # Successful initialization with valid hash
+    manifest = RunMetricsManifest(
+        design_name="gcd",
+        run_id="run_1",
+        platform="sky130hd",
+        stage="finish",
+        source_file_hashes={"report.json": VALID_HASH_A},
+    )
+    assert manifest.source_file_hashes["report.json"] == VALID_HASH_A
+
+    # Rejection on malformed hash in constructor
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters"):
+        RunMetricsManifest(
+            design_name="gcd",
+            run_id="run_1",
+            platform="sky130hd",
+            stage="finish",
+            source_file_hashes={"report.json": "malformed_hash"},
+        )
+
+    # Rejection on malformed hash in add_metric
+    bad_metric = MetricValue(
+        name="area",
+        category=MetricCategory.AREA,
+        value=10.0,
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="synth",
+        source_file="report.json",
+        source_file_sha256=VALID_HASH_A,
+    )
+    # Tamper with internal attribute directly to test add_metric boundary check
+    object.__setattr__(bad_metric, "source_file_sha256", "invalid_length_hash")
+    with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters"):
+        manifest.add_metric(bad_metric)
+
+    # Adding unavailable metric without hash does not pollute source_file_hashes
+    unavail = MetricValue.create_unavailable(
+        name="drc",
+        category=MetricCategory.DRC,
+        stage="synth",
+        reason="DRC not run at synthesis",
+    )
+    manifest.add_metric(unavail)
+    assert "N/A" not in manifest.source_file_hashes
+    assert None not in manifest.source_file_hashes
+
+
+# =============================================================================
+# 5. Serialization, Deserialization & Round-Trip
+# =============================================================================
+
+
+def test_serialization_and_deserialization_of_unavailable_metrics():
+    """Requirement: UNAVAILABLE metrics serialize with value: null, source_file: null,
+
+    and preserve reason during round-trip deserialization without inventing evidence.
+    """
+    mv = MetricValue.create_unavailable(
+        name="wns",
+        category=MetricCategory.TIMING,
+        stage="synthesis",
+        reason="Static timing analysis not executed in stage 1.",
+        unit="ns",
+    )
+    d = mv.to_dict()
+    assert d["name"] == "wns"
+    assert d["status"] == "UNAVAILABLE"
+    assert d["value"] is None
+    assert d["source_file"] is None
+    assert d["source_file_sha256"] is None
+    assert "Static timing analysis not executed" in d["notes"]
+
+    # JSON round-trip
+    json_str = json.dumps(d)
+    parsed_json = json.loads(json_str)
+    assert parsed_json["value"] is None
+    assert parsed_json["source_file"] is None
+    assert parsed_json["source_file_sha256"] is None
+
+    # Deserialization from dict
+    restored = MetricValue.from_dict(d)
+    assert restored.name == "wns"
+    assert restored.status == MeasurementStatus.UNAVAILABLE
+    assert restored.value is None
+    assert restored.source_file is None
+    assert restored.source_file_sha256 is None
+    assert "Static timing analysis not executed" in restored.notes
 
 
 def test_metric_value_roundtrip_dict():
@@ -236,7 +567,7 @@ def test_metric_value_roundtrip_dict():
         status=MeasurementStatus.TOOL_REPORTED,
         stage="finish",
         source_file="reports/6_report.json",
-        source_file_sha256="1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+        source_file_sha256=VALID_HASH_A,
         source_key="finish__power__total",
         raw_value=0.0028505,
         raw_unit="W",
@@ -299,10 +630,11 @@ def test_metric_value_from_legacy_unavailable_dict():
     assert mv.name == "wire_length"
     assert mv.value is None
     assert mv.status == MeasurementStatus.UNAVAILABLE
+    assert mv.notes is not None
 
 
 # =============================================================================
-# 5. Provenance, Historical Reconstruction & Evidence
+# 6. Provenance, Historical Reconstruction & Evidence
 # =============================================================================
 
 
@@ -327,7 +659,7 @@ def test_historical_reconstruction_metadata():
 
 
 # =============================================================================
-# 6. Two Required Clarifications: Fmax Independent Availability & Validation
+# 7. Two Required Clarifications: Fmax Independent Availability & Validation
 # =============================================================================
 
 
@@ -336,7 +668,6 @@ def test_independent_fmax_availability_when_wns_missing():
 
     exists, even if WNS is missing and effective Fmax is UNAVAILABLE.
     """
-    # Create tool-reported reg2reg Fmax
     fmax_reg2reg = MetricValue.create_fmax_reg2reg(
         value=363.42,
         unit="MHz",
@@ -358,7 +689,6 @@ def test_independent_fmax_availability_when_wns_missing():
     assert fmax_eff.value is None
     assert "Missing required timing evidence: wns_ns" in fmax_eff.notes
 
-    # Verify independent coexistence in a manifest:
     manifest = RunMetricsManifest(
         design_name="gcd_sky130hd",
         run_id="run_test_001",
@@ -463,7 +793,6 @@ def test_effective_fmax_timing_analysis_invalid():
 
 def test_effective_fmax_non_positive_effective_period():
     """Verify compute_effective_fmax returns INVALID if T_period - WNS <= 0."""
-    # Example: target period = 1.0 ns, WNS = 1.5 ns -> T_eff = -0.5 ns
     fmax_eff = compute_effective_fmax(
         clock_period_ns=1.0,
         wns_ns=1.5,
@@ -472,7 +801,6 @@ def test_effective_fmax_non_positive_effective_period():
     assert fmax_eff.value is None
     assert "non-positive" in fmax_eff.validation_status.lower()
 
-    # Equal: period = 1.0 ns, WNS = 1.0 ns -> T_eff = 0.0 ns
     fmax_eff_zero = compute_effective_fmax(
         clock_period_ns=1.0,
         wns_ns=1.0,
@@ -493,7 +821,7 @@ def test_effective_fmax_non_positive_target_period():
 
 
 # =============================================================================
-# 7. RunMetricsManifest Tests
+# 8. RunMetricsManifest Tests
 # =============================================================================
 
 
@@ -517,13 +845,14 @@ def test_run_metrics_manifest_lifecycle():
         status=MeasurementStatus.TOOL_REPORTED,
         stage="synthesis",
         source_file="reports/1_synth.json",
-        source_file_sha256="sha256_mock_hash_1",
+        source_file_sha256=VALID_HASH_A,
     )
     m2 = MetricValue.create_unavailable(
         name="wns",
         category=MetricCategory.TIMING,
         stage="synthesis",
         unit="ns",
+        reason="Timing analysis not yet run",
     )
     m3 = MetricValue(
         name="corrupt_metric",
@@ -545,7 +874,9 @@ def test_run_metrics_manifest_lifecycle():
     assert manifest.get_metric("stdcell_area") == m1
 
     # SHA-256 registration check
-    assert manifest.source_file_hashes.get("reports/1_synth.json") == "sha256_mock_hash_1"
+    assert manifest.source_file_hashes.get("reports/1_synth.json") == VALID_HASH_A
+    # Unavailable metric does not register None in source_file_hashes
+    assert None not in manifest.source_file_hashes
 
     # Category and status subset filtering
     avail = manifest.available_metrics()
@@ -581,7 +912,7 @@ def test_run_metrics_manifest_roundtrip_json():
             status=MeasurementStatus.TOOL_REPORTED,
             stage="finish",
             source_file="6_report.json",
-            source_file_sha256="file_hash_456",
+            source_file_sha256=VALID_HASH_B,
         )
     )
 
@@ -631,7 +962,7 @@ def test_run_metrics_manifest_schema_validation():
 
 
 # =============================================================================
-# 8. Backward Compatibility with Existing Consumers
+# 9. Backward Compatibility with Existing Consumers
 # =============================================================================
 
 
@@ -651,7 +982,6 @@ def test_backward_compatibility_manifest_format():
     )
     d = mv.to_dict()
 
-    # Required keys for existing consumers
     assert "value" in d
     assert "unit" in d
     assert "stage" in d

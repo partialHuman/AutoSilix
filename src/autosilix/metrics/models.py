@@ -3,10 +3,33 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
+
+_SHA256_REGEX = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def validate_sha256_hash(hash_val: Any, field_name: str = "SHA-256 hash") -> None:
+    """Validate that hash_val is a 64-character hexadecimal string when provided.
+
+    Permits None when source evidence legitimately does not exist.
+    Rejects malformed hashes (invalid length, non-hexadecimal characters).
+    """
+    if hash_val is None:
+        return
+    if not isinstance(hash_val, str):
+        raise TypeError(f"{field_name} must be a string or None, got {type(hash_val).__name__}")
+    if len(hash_val) != 64:
+        raise ValueError(
+            f"{field_name} must be exactly 64 hexadecimal characters, got length {len(hash_val)}: {hash_val!r}"
+        )
+    if not _SHA256_REGEX.match(hash_val):
+        raise ValueError(
+            f"{field_name} contains invalid non-hexadecimal characters: {hash_val!r}"
+        )
 
 
 class MeasurementStatus(str, Enum):
@@ -53,9 +76,12 @@ class MetricValue:
     """Strongly-typed individual metric with full provenance and confidence attribution.
 
     Enforces schema invariants:
-    1. An UNAVAILABLE metric must have value=None (no silent zeros).
-    2. A MEASURED, TOOL_REPORTED, CALCULATED, or ESTIMATED metric must have value != None.
-    3. Category and status must be valid enums or valid enum strings.
+    1. UNAVAILABLE metrics must have value=None (rejection of silent zeros).
+    2. UNAVAILABLE metrics require a meaningful diagnostic reason in notes, validation_status,
+       or description, but do not require source_file or source_file_sha256.
+    3. Available metrics (MEASURED, TOOL_REPORTED, ESTIMATED) require value != None and source_file.
+    4. CALCULATED metrics require value != None and calculation evidence (formula or source_file).
+    5. When supplied, SHA-256 hashes must be exactly 64 hexadecimal characters.
     """
 
     name: str
@@ -64,7 +90,7 @@ class MetricValue:
     unit: str | None = None
     status: MeasurementStatus = MeasurementStatus.TOOL_REPORTED
     stage: str = "unknown"
-    source_file: str = "N/A"
+    source_file: str | None = None
     source_file_sha256: str | None = None
     source_key: str | None = None
     parser_identity: str = "autosilix.metrics"
@@ -106,26 +132,84 @@ class MetricValue:
         elif not isinstance(self.status, MeasurementStatus):
             raise ValueError(f"Status must be MeasurementStatus, got {type(self.status).__name__}")
 
-        # Invariant 1: UNAVAILABLE metrics must have value=None (rejection of implicit zero defaults)
+        if not isinstance(self.stage, str) or not self.stage.strip():
+            raise ValueError("Stage must be a non-empty string.")
+
+        # Status-dependent value and evidence validation rules
         if self.status == MeasurementStatus.UNAVAILABLE:
+            # Rule 1: UNAVAILABLE metrics must have value=None (rejection of implicit zero defaults)
             if self.value is not None:
                 raise ValueError(
                     f"Metric '{self.name}' with status UNAVAILABLE must have value=None, "
                     f"got value={self.value!r}. Missing metrics must never be represented as zero."
                 )
-        elif self.status != MeasurementStatus.INVALID:
-            # Invariant 2: Active confidence tiers must provide a non-None value
+            # Rule 2: UNAVAILABLE metrics require a meaningful diagnostic reason
+            has_reason = any(
+                bool(s and s.strip()) for s in (self.notes, self.validation_status, self.description)
+            )
+            if not has_reason:
+                raise ValueError(
+                    f"Unavailable metric '{self.name}' requires a meaningful diagnostic reason "
+                    "in notes, validation_status, or description."
+                )
+            # Source file is optional for UNAVAILABLE; if supplied, must be non-empty
+            if self.source_file is not None and (
+                not isinstance(self.source_file, str) or not self.source_file.strip()
+            ):
+                raise ValueError("Source file, when provided, must be a non-empty string.")
+
+        elif self.status in (
+            MeasurementStatus.MEASURED,
+            MeasurementStatus.TOOL_REPORTED,
+            MeasurementStatus.ESTIMATED,
+        ):
+            # Rule 3: Available measured/reported/estimated metrics require non-None value
             if self.value is None:
                 raise ValueError(
                     f"Metric '{self.name}' with status '{self.status.value}' must provide a non-None value. "
                     "Use MeasurementStatus.UNAVAILABLE or INVALID if value is unmeasured or corrupt."
                 )
+            # Rule 4: Available metrics require source evidence (non-empty source_file)
+            if (
+                not self.source_file
+                or not isinstance(self.source_file, str)
+                or not self.source_file.strip()
+            ):
+                raise ValueError(
+                    f"Metric '{self.name}' with status '{self.status.value}' requires source evidence "
+                    "(non-empty source_file)."
+                )
 
-        if not isinstance(self.stage, str) or not self.stage.strip():
-            raise ValueError("Stage must be a non-empty string.")
+        elif self.status == MeasurementStatus.CALCULATED:
+            # Rule 5: CALCULATED metrics require non-None value
+            if self.value is None:
+                raise ValueError(
+                    f"Metric '{self.name}' with status 'CALCULATED' must provide a non-None value. "
+                    "Use MeasurementStatus.UNAVAILABLE or INVALID if calculation inputs are missing."
+                )
+            # Rule 6: CALCULATED metrics require calculation evidence (calculation_formula or source_file)
+            has_calc_evidence = bool(
+                (self.calculation_formula and self.calculation_formula.strip())
+                or (self.source_file and isinstance(self.source_file, str) and self.source_file.strip())
+            )
+            if not has_calc_evidence:
+                raise ValueError(
+                    f"Calculated metric '{self.name}' requires calculation evidence "
+                    "(calculation_formula or source_file)."
+                )
 
-        if not isinstance(self.source_file, str) or not self.source_file.strip():
-            raise ValueError("Source file must be a non-empty string.")
+        elif self.status == MeasurementStatus.INVALID:
+            # Rule 7: INVALID metrics preserve available failure evidence; if source_file provided, validate
+            if self.source_file is not None and (
+                not isinstance(self.source_file, str) or not self.source_file.strip()
+            ):
+                raise ValueError("Source file, when provided, must be a non-empty string.")
+
+        # SHA-256 hash validation (when provided)
+        validate_sha256_hash(
+            self.source_file_sha256,
+            field_name=f"Metric '{self.name}' source_file_sha256",
+        )
 
         if self.extraction_timestamp is None:
             self.extraction_timestamp = datetime.now(timezone.utc).isoformat()
@@ -166,9 +250,15 @@ class MetricValue:
 
         cat_raw = data.get("category", MetricCategory.FLOW.value)
         status_raw = data.get("status")
+        notes = data.get("notes")
+        validation_status = data.get("validation_status")
+        description = data.get("description")
+
         if status_raw is None:
             if data.get("value") is None:
                 status_raw = MeasurementStatus.UNAVAILABLE.value
+                if not (notes or validation_status or description):
+                    notes = f"Unavailable: no value reported for '{name}'."
             else:
                 status_raw = MeasurementStatus.TOOL_REPORTED.value
 
@@ -179,7 +269,7 @@ class MetricValue:
             unit=data.get("unit"),
             status=status_raw,
             stage=data.get("stage", "unknown"),
-            source_file=data.get("source_file", "N/A"),
+            source_file=data.get("source_file"),
             source_file_sha256=data.get("source_file_sha256"),
             source_key=data.get("source_key"),
             parser_identity=data.get("parser_identity", "autosilix.metrics"),
@@ -187,11 +277,11 @@ class MetricValue:
             raw_value=data.get("raw_value"),
             raw_unit=data.get("raw_unit"),
             extraction_timestamp=data.get("extraction_timestamp"),
-            description=data.get("description"),
+            description=description,
             calculation_formula=data.get("calculation_formula"),
-            notes=data.get("notes"),
+            notes=notes,
             is_reconstructed=data.get("is_reconstructed", False),
-            validation_status=data.get("validation_status"),
+            validation_status=validation_status,
         )
 
     @classmethod
@@ -200,24 +290,32 @@ class MetricValue:
         name: str,
         category: MetricCategory | str,
         stage: str,
+        reason: str | None = None,
         unit: str | None = None,
-        source_file: str = "N/A",
+        source_file: str | None = None,
+        source_file_sha256: str | None = None,
         description: str | None = None,
         notes: str | None = None,
         parser_identity: str = "autosilix.metrics",
         parser_version: str = "1.0.0",
     ) -> MetricValue:
         """Factory method for creating an explicitly unavailable metric with value=None."""
+        diag_reason = (
+            reason or notes or description or f"Metric '{name}' is unavailable at stage '{stage}'."
+        )
+        diag_notes = notes or diag_reason
         return cls(
             name=name,
-            category=category,  # type: ignore[arg-type]
+            category=category,
             value=None,
             unit=unit,
             status=MeasurementStatus.UNAVAILABLE,
             stage=stage,
             source_file=source_file,
+            source_file_sha256=source_file_sha256,
             description=description,
-            notes=notes,
+            notes=diag_notes,
+            validation_status=f"UNAVAILABLE: {diag_reason}",
             parser_identity=parser_identity,
             parser_version=parser_version,
         )
@@ -274,7 +372,7 @@ class MetricValue:
         analysis_scope: str = "signoff",
         wns_analysis_scope: str | None = None,
         stage: str = "finish",
-        source_file: str = "reports/finish/6_report.json",
+        source_file: str | None = "reports/finish/6_report.json",
         source_file_sha256: str | None = None,
         timing_analysis_valid: bool = True,
         notes: str | None = None,
@@ -469,7 +567,7 @@ def compute_effective_fmax(
     analysis_scope: str = "signoff",
     wns_analysis_scope: str | None = None,
     stage: str = "finish",
-    source_file: str = "reports/finish/6_report.json",
+    source_file: str | None = "reports/finish/6_report.json",
     source_file_sha256: str | None = None,
     timing_analysis_valid: bool = True,
     notes: str | None = None,
@@ -522,6 +620,10 @@ class RunMetricsManifest:
         if not isinstance(self.run_id, str) or not self.run_id.strip():
             raise ValueError("run_id must be a non-empty string.")
 
+        # Validate any pre-populated source_file_hashes
+        for path, h in self.source_file_hashes.items():
+            validate_sha256_hash(h, field_name=f"source_file_hashes[{path!r}]")
+
         if self.created_at is None:
             self.created_at = datetime.now(timezone.utc).isoformat()
 
@@ -541,7 +643,11 @@ class RunMetricsManifest:
         if not isinstance(metric, MetricValue):
             raise TypeError(f"Expected MetricValue, got {type(metric).__name__}")
         self.metrics[metric.name] = metric
-        if metric.source_file_sha256 and metric.source_file and metric.source_file != "N/A":
+        if metric.source_file_sha256 and metric.source_file:
+            validate_sha256_hash(
+                metric.source_file_sha256,
+                field_name=f"Metric '{metric.name}' source_file_sha256",
+            )
             self.source_file_hashes[metric.source_file] = metric.source_file_sha256
 
     def get_metric(self, name: str) -> MetricValue | None:
