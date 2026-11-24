@@ -1,0 +1,10 @@
+{
+  "synth__design__instance__count__stdcell": Infinity,
+  "synth__design__instance__area__stdcell": NaN,
+  "synth__design__nets": -Infinity,
+  "synth__design__io": true,
+  "synth__design__instance__count__macros": false,
+  "synth__design__instance__area__macros": "not_a_number",
+  "synth__design__die__area": Infinity,
+  "synth__design__core__area": true
+}

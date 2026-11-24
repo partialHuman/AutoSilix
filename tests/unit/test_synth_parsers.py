@@ -376,3 +376,142 @@ def test_extracted_metrics_json_serialization_roundtrip():
         assert restored.status == m.status
         assert restored.unit == m.unit
         assert restored.source_file_sha256 == m.source_file_sha256
+
+
+# =============================================================================
+# 6. Targeted Remediation Tests (R1 - R4: F-01 to F-04)
+# =============================================================================
+
+
+def test_json_numeric_overflow_and_non_finite_rejected():
+    """Verify R1 (F-01/F-05): Infinity, NaN, booleans, and overflow are marked INVALID without crashing."""
+    parser = OrfsSynthJsonParser()
+    json_path = SYNTHETIC_DIR / "nan_inf_overflow.json"
+    metrics = parser.parse(json_path)
+    metric_map = {m.name: m for m in metrics}
+
+    # 1. Integer conversion from Infinity raises OverflowError -> caught and marked INVALID
+    m_stdcell_count = metric_map["stdcell_count"]
+    assert m_stdcell_count.status == MeasurementStatus.INVALID
+    assert m_stdcell_count.value is None
+    assert "FAILED: invalid numeric value" in (m_stdcell_count.validation_status or "")
+
+    # 2. Float conversion of NaN -> rejected as non-finite -> marked INVALID
+    m_stdcell_area = metric_map["stdcell_area"]
+    assert m_stdcell_area.status == MeasurementStatus.INVALID
+    assert m_stdcell_area.value is None
+    assert "Non-finite numeric value" in (m_stdcell_area.notes or "")
+
+    # 3. Integer conversion of -Infinity -> caught and marked INVALID
+    m_nets = metric_map["net_count"]
+    assert m_nets.status == MeasurementStatus.INVALID
+    assert m_nets.value is None
+
+    # 4. Boolean values for integer/float metrics -> rejected as boolean -> marked INVALID
+    m_io = metric_map["io_port_count"]
+    assert m_io.status == MeasurementStatus.INVALID
+    assert m_io.value is None
+    assert "boolean" in (m_io.notes or "")
+
+    m_macros = metric_map["macro_count"]
+    assert m_macros.status == MeasurementStatus.INVALID
+    assert m_macros.value is None
+
+    # 5. Non-numeric string -> marked INVALID
+    m_macro_area = metric_map["macro_area"]
+    assert m_macro_area.status == MeasurementStatus.INVALID
+    assert m_macro_area.value is None
+
+    # 6. Die/Core area non-finite and booleans -> marked INVALID
+    m_die = metric_map["die_area"]
+    assert m_die.status == MeasurementStatus.INVALID
+    assert m_die.value is None
+
+    m_core = metric_map["core_area"]
+    assert m_core.status == MeasurementStatus.INVALID
+    assert m_core.value is None
+
+
+def test_json_oversized_string_integer_overflow(tmp_path):
+    """Verify R1 (F-01): Extremely oversized numbers convert to INVALID gracefully."""
+    parser = OrfsSynthJsonParser()
+    oversized_file = tmp_path / "oversized.json"
+    oversized_file.write_text(
+        json.dumps({
+            "synth__design__instance__count__stdcell": "1e99999",
+            "synth__design__instance__area__stdcell": "1e99999",
+            "synth__design__nets": 10,
+        }),
+        encoding="utf-8",
+    )
+    metrics = parser.parse(oversized_file)
+    metric_map = {m.name: m for m in metrics}
+
+    # stdcell_count attempted int("1e99999") -> ValueError
+    assert metric_map["stdcell_count"].status == MeasurementStatus.INVALID
+    # stdcell_area attempted float("1e99999") -> OverflowError or inf -> INVALID
+    assert metric_map["stdcell_area"].status == MeasurementStatus.INVALID
+    # nets was valid
+    assert metric_map["net_count"].value == 10
+    assert metric_map["net_count"].status == MeasurementStatus.TOOL_REPORTED
+
+
+def test_yosys_multi_module_top_selection():
+    """Verify R2 (F-02): Multi-module report without hierarchy summary selects top module block."""
+    parser = YosysLogParser()
+    report_path = SYNTHETIC_DIR / "multi_module_stat.txt"
+    metrics = parser.parse(report_path)
+    metric_map = {m.name: m for m in metrics}
+
+    # Must select my_top (100 cells), NOT trailing sub_helper (10 cells)
+    assert metric_map["stdcell_count"].value == 100
+    assert metric_map["stdcell_count"].status == MeasurementStatus.TOOL_REPORTED
+
+    # Sequential cells from my_top: 20
+    assert metric_map["sequential_cell_count"].value == 20
+    assert metric_map["sequential_cell_count"].status == MeasurementStatus.TOOL_REPORTED
+
+    # Combinational cells calculated: 100 - 20 = 80
+    assert metric_map["combinational_cell_count"].value == 80
+    assert metric_map["combinational_cell_count"].status == MeasurementStatus.CALCULATED
+
+    # Chip area from my_top: 1000.0, NOT sub_helper (100.0)
+    assert metric_map["yosys_chip_area"].value == 1000.0
+
+    # Sequential area from my_top: 400.0 (R4 verified)
+    assert metric_map["yosys_sequential_area"].value == 400.0
+
+    # Combinational area: 1000.0 - 400.0 = 600.0
+    assert metric_map["yosys_combinational_area"].value == 600.0
+
+
+def test_yosys_submodule_with_sequential_name_not_counted_as_cell():
+    """Verify R3 (F-03): Submodules named with sequential patterns are not falsely parsed as cells."""
+    parser = YosysLogParser()
+    stat_path = SYNTHETIC_DIR / "submod_dff_stat.txt"
+    metrics = parser.parse(stat_path)
+    metric_map = {m.name: m for m in metrics}
+
+    # submod_dff_reg contains 'dff' but is a submodule, NOT a cell instance
+    # Total cells: 20
+    assert metric_map["stdcell_count"].value == 20
+    # Sequential cells: only dfxtp_1 (10), NOT 20
+    assert metric_map["sequential_cell_count"].value == 10
+    # Combinational cells: 20 - 10 = 10
+    assert metric_map["combinational_cell_count"].value == 10
+
+
+def test_yosys_ambiguous_modules_emits_unavailable():
+    """Verify R2 (F-02): Ambiguous multi-module report without designated top module emits UNAVAILABLE."""
+    parser = YosysLogParser()
+    stat_path = SYNTHETIC_DIR / "ambiguous_modules_stat.txt"
+    metrics = parser.parse(stat_path)
+    metric_map = {m.name: m for m in metrics}
+
+    assert metric_map["stdcell_count"].status == MeasurementStatus.UNAVAILABLE
+    assert metric_map["stdcell_count"].value is None
+    assert "Ambiguous top module" in (metric_map["stdcell_count"].notes or "")
+
+    assert metric_map["sequential_cell_count"].status == MeasurementStatus.UNAVAILABLE
+    assert metric_map["combinational_cell_count"].status == MeasurementStatus.UNAVAILABLE
+    assert metric_map["yosys_chip_area"].status == MeasurementStatus.UNAVAILABLE

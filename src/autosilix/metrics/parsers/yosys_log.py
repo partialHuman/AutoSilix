@@ -206,13 +206,13 @@ class YosysLogParser(BaseReportParser):
         metrics: list[MetricValue] = []
 
         # 1. Extract Chip Area and Sequential Area
-        # Find all Chip area matches; the last match in the file corresponds to the top module or hierarchy
+        # Find all Chip area matches
         chip_area_matches = list(_RE_CHIP_AREA.finditer(content))
-        seq_area_matches = list(_RE_SEQ_AREA.finditer(content))
 
         top_chip_area: float | None = None
         top_seq_area: float | None = None
         top_module_name: str | None = None
+        is_ambiguous_top: bool = False
 
         if chip_area_matches:
             # Prefer top module match if explicitly tagged with "top module"
@@ -223,19 +223,30 @@ class YosysLogParser(BaseReportParser):
                     top_match = m
                     break
             if top_match is None:
-                top_match = chip_area_matches[-1]
+                if len(chip_area_matches) == 1:
+                    top_match = chip_area_matches[0]
+                else:
+                    is_ambiguous_top = True
 
-            top_module_name = top_match.group(1).lstrip("\\")
-            try:
-                top_chip_area = float(top_match.group(2))
-            except ValueError:
-                top_chip_area = None
+            if top_match is not None:
+                top_module_name = top_match.group(1).lstrip("\\")
+                try:
+                    top_chip_area = float(top_match.group(2))
+                except (ValueError, TypeError, OverflowError):
+                    top_chip_area = None
 
-        if seq_area_matches:
-            try:
-                top_seq_area = float(seq_area_matches[-1].group(1))
-            except ValueError:
-                top_seq_area = None
+                # R4: Scope sequential area extraction strictly to top_match's text block
+                sub_content = content[top_match.end() :]
+                next_boundary = re.search(r"(?:^===|\s*Chip area for )", sub_content, re.MULTILINE)
+                block_end = next_boundary.start() if next_boundary else len(sub_content)
+                block_text = sub_content[:block_end]
+
+                m_seq = _RE_SEQ_AREA.search(block_text)
+                if m_seq:
+                    try:
+                        top_seq_area = float(m_seq.group(1))
+                    except (ValueError, TypeError, OverflowError):
+                        top_seq_area = None
 
         if top_chip_area is not None:
             metrics.append(
@@ -254,6 +265,24 @@ class YosysLogParser(BaseReportParser):
                     raw_value=top_chip_area,
                     raw_unit="um^2",
                     description=f"Synthesis chip area for module '{top_module_name}' from Yosys tech mapping",
+                )
+            )
+        else:
+            reason = (
+                "Ambiguous top module: multiple modules present in Yosys report but no designated top module found."
+                if is_ambiguous_top
+                else "Could not extract chip area from Yosys report."
+            )
+            metrics.append(
+                MetricValue.create_unavailable(
+                    name="yosys_chip_area",
+                    category=MetricCategory.AREA,
+                    stage=stage,
+                    source_file=source_file_str,
+                    source_file_sha256=sha256,
+                    reason=reason,
+                    parser_identity=self.PARSER_NAME,
+                    parser_version=self.PARSER_VERSION,
                 )
             )
 
@@ -302,59 +331,113 @@ class YosysLogParser(BaseReportParser):
         # Check if "=== design hierarchy ===" section is present
         hierarchy_idx = content.find("=== design hierarchy ===")
         target_section: str
+        is_ambiguous_cells: bool = False
+
         if hierarchy_idx != -1:
             target_section = content[hierarchy_idx:]
         else:
-            # Flat design: find the last module section
-            module_sections = list(re.finditer(r"^=== (.*?) ===$", content, re.MULTILINE))
-            if module_sections:
-                target_section = content[module_sections[-1].start() :]
+            # R2: Hierarchy summary is absent.
+            # Select explicitly identified top-module statistics block if known.
+            top_mod_sec = None
+            if top_module_name:
+                top_mod_sec = re.search(
+                    rf"^===\s*\\?{re.escape(top_module_name)}\s*===$", content, re.MULTILINE
+                )
+
+            if top_mod_sec:
+                # Section starts at top_mod_sec.start() and ends at next "=== " or EOF
+                next_section = re.search(r"^=== ", content[top_mod_sec.end() :], re.MULTILINE)
+                if next_section:
+                    target_section = content[top_mod_sec.start() : top_mod_sec.end() + next_section.start()]
+                else:
+                    target_section = content[top_mod_sec.start() :]
             else:
-                target_section = content
+                module_sections = list(re.finditer(r"^=== (.*?) ===$", content, re.MULTILINE))
+                if len(module_sections) == 1:
+                    target_section = content[module_sections[0].start() :]
+                elif len(module_sections) == 0:
+                    target_section = content
+                else:
+                    # Multiple modules present, no hierarchy section, and designated top module not identified
+                    is_ambiguous_cells = True
+                    target_section = ""
 
         total_cells: int | None = None
         seq_cell_count: int = 0
 
         # Attempt 1: 4-column table parsing (ORFS hierarchical format)
+        # R3: Restrict scanning strictly to inside the cell table
+        in_cell_table = False
         for line in target_section.splitlines():
             line_str = line.strip()
             if not line_str:
                 continue
 
+            parts = line_str.split()
             # Check for total cells row: e.g. "222 2.31E+03 120 1.62E+03 cells"
-            if line_str.endswith("cells"):
-                parts = line_str.split()
-                if len(parts) >= 2:
-                    try:
-                        total_cells = int(parts[0])
-                    except ValueError:
-                        pass
+            if len(parts) >= 2 and parts[-1] == "cells":
+                try:
+                    total_cells = int(parts[0])
+                except (ValueError, TypeError, OverflowError):
+                    pass
+                in_cell_table = True
                 continue
 
-            m4 = _RE_4COL_ROW.match(line)
-            if m4:
-                count_w_submod = int(m4.group(1))
-                item_name = m4.group(5)
-                # Ignore non-cell structural items
-                if item_name in ("wires", "wire", "bits", "ports", "memories", "processes", "cells", "submodules"):
-                    continue
-                if is_sequential_cell(item_name):
-                    seq_cell_count += count_w_submod
+            # Stop scanning cells at submodules, Chip area, or section header
+            if (
+                (len(parts) >= 2 and parts[-1] == "submodules")
+                or line_str.startswith("Chip area")
+                or line_str.startswith("===")
+            ):
+                in_cell_table = False
+                continue
+
+            # Only scan individual cell rows if inside the cell table
+            if in_cell_table:
+                m4 = _RE_4COL_ROW.match(line)
+                if m4:
+                    try:
+                        count_w_submod = int(m4.group(1))
+                    except (ValueError, TypeError, OverflowError):
+                        continue
+                    item_name = m4.group(5)
+                    # Ignore non-cell structural items
+                    if item_name in ("wires", "wire", "bits", "ports", "memories", "processes", "cells", "submodules"):
+                        continue
+                    if is_sequential_cell(item_name):
+                        seq_cell_count += count_w_submod
 
         # Attempt 2: 2-column flat table format (simple Yosys stat output)
-        if total_cells is None:
-            m_flat = _RE_FLAT_NUM_CELLS.search(target_section)
-            if m_flat:
-                total_cells = int(m_flat.group(1))
-
-            # Scan individual cell rows in 2-column format
+        if total_cells is None and not is_ambiguous_cells:
+            in_flat_cells = False
             for line in target_section.splitlines():
-                m2 = _RE_2COL_ROW.match(line)
-                if m2:
-                    c_name = m2.group(1)
-                    c_cnt = int(m2.group(2))
-                    if is_sequential_cell(c_name):
-                        seq_cell_count += c_cnt
+                line_str = line.strip()
+                if not line_str:
+                    continue
+
+                m_flat = _RE_FLAT_NUM_CELLS.search(line_str)
+                if m_flat:
+                    try:
+                        total_cells = int(m_flat.group(1))
+                    except (ValueError, TypeError, OverflowError):
+                        pass
+                    in_flat_cells = True
+                    continue
+
+                if line_str.startswith("Chip area") or line_str.startswith("==="):
+                    in_flat_cells = False
+                    continue
+
+                if in_flat_cells:
+                    m2 = _RE_2COL_ROW.match(line)
+                    if m2:
+                        c_name = m2.group(1)
+                        try:
+                            c_cnt = int(m2.group(2))
+                        except (ValueError, TypeError, OverflowError):
+                            continue
+                        if is_sequential_cell(c_name):
+                            seq_cell_count += c_cnt
 
         # Emit cell counts
         if total_cells is not None:
@@ -433,6 +516,11 @@ class YosysLogParser(BaseReportParser):
             )
             metrics.append(metric_comb)
         else:
+            reason = (
+                "Ambiguous top module: multiple modules present in Yosys report but no design hierarchy or designated top module section found."
+                if is_ambiguous_cells
+                else "Could not determine total cell count from Yosys statistics table."
+            )
             metrics.append(
                 MetricValue.create_unavailable(
                     name="stdcell_count",
@@ -440,7 +528,31 @@ class YosysLogParser(BaseReportParser):
                     stage=stage,
                     source_file=source_file_str,
                     source_file_sha256=sha256,
-                    reason="Could not determine total cell count from Yosys statistics table.",
+                    reason=reason,
+                    parser_identity=self.PARSER_NAME,
+                    parser_version=self.PARSER_VERSION,
+                )
+            )
+            metrics.append(
+                MetricValue.create_unavailable(
+                    name="sequential_cell_count",
+                    category=MetricCategory.AREA,
+                    stage=stage,
+                    source_file=source_file_str,
+                    source_file_sha256=sha256,
+                    reason=reason,
+                    parser_identity=self.PARSER_NAME,
+                    parser_version=self.PARSER_VERSION,
+                )
+            )
+            metrics.append(
+                MetricValue.create_unavailable(
+                    name="combinational_cell_count",
+                    category=MetricCategory.AREA,
+                    stage=stage,
+                    source_file=source_file_str,
+                    source_file_sha256=sha256,
+                    reason=reason,
                     parser_identity=self.PARSER_NAME,
                     parser_version=self.PARSER_VERSION,
                 )
