@@ -4,12 +4,18 @@ from autosilix.adapters.base import ToolAdapter
 from autosilix.adapters.klayout import KLayoutAdapter
 from autosilix.adapters.magic import MagicAdapter
 from autosilix.adapters.openroad import OpenRoadAdapter
+from autosilix.adapters.orfs import ORFSAdapter
 from autosilix.adapters.simulator import SimulatorAdapter
 from autosilix.adapters.yosys import YosysAdapter
 
 
-def get_adapter_for_stage(stage_name: str) -> ToolAdapter:
+def get_adapter_for_stage(stage_name: str, backend: str | None = None) -> ToolAdapter:
     """Return the registered ToolAdapter instance for a given stage."""
+    if backend and str(backend).lower() in ("orfs", "toolbackend.orfs"):
+        if stage_name == "rtl_simulation":
+            return SimulatorAdapter()
+        return ORFSAdapter(stage_name=stage_name)
+
     if stage_name == "rtl_simulation":
         return SimulatorAdapter()
     elif stage_name == "synthesis":
@@ -29,6 +35,7 @@ __all__ = [
     "SimulatorAdapter",
     "YosysAdapter",
     "OpenRoadAdapter",
+    "ORFSAdapter",
     "KLayoutAdapter",
     "MagicAdapter",
     "get_adapter_for_stage",
