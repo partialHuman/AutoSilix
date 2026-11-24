@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -71,7 +72,7 @@ class MetricCategory(str, Enum):
     FLOW = "flow"
 
 
-@dataclass
+@dataclass(frozen=True)
 class CalculationInput:
     """Snapshot of an input metric used in a deterministic calculation.
 
@@ -194,7 +195,7 @@ class MetricValue:
     description: str | None = None
     calculation_formula: str | None = None
     calculation_method: str | None = None
-    calculation_inputs: list[CalculationInput] | None = None
+    calculation_inputs: tuple[CalculationInput, ...] | None = None
     notes: str | None = None
     is_reconstructed: bool = False
     validation_status: str | None = None
@@ -304,7 +305,8 @@ class MetricValue:
             # Rule 8: CALCULATED metrics require at least one explicit calculation input
             if (
                 not self.calculation_inputs
-                or not isinstance(self.calculation_inputs, list)
+                or not isinstance(self.calculation_inputs, (list, tuple, Sequence))
+                or isinstance(self.calculation_inputs, (str, bytes))
                 or len(self.calculation_inputs) == 0
             ):
                 raise ValueError(
@@ -321,7 +323,7 @@ class MetricValue:
                     raise TypeError(
                         f"calculation_inputs must contain CalculationInput instances or dicts, got {type(item).__name__}"
                     )
-            self.calculation_inputs = converted_inputs
+            self.calculation_inputs = tuple(converted_inputs)
 
         elif self.status == MeasurementStatus.INVALID:
             # Rule 9: INVALID metrics preserve available failure evidence; if source_file provided, validate
@@ -332,8 +334,10 @@ class MetricValue:
 
         # Non-calculated statuses may optionally carry calculation_inputs; validate if present
         if self.status != MeasurementStatus.CALCULATED and self.calculation_inputs is not None:
-            if not isinstance(self.calculation_inputs, list):
-                raise TypeError("calculation_inputs must be a list of CalculationInput or dicts.")
+            if not isinstance(self.calculation_inputs, (list, tuple, Sequence)) or isinstance(
+                self.calculation_inputs, (str, bytes)
+            ):
+                raise TypeError("calculation_inputs must be a sequence of CalculationInput or dicts.")
             converted_inputs = []
             for item in self.calculation_inputs:
                 if isinstance(item, CalculationInput):
@@ -344,7 +348,7 @@ class MetricValue:
                     raise TypeError(
                         f"calculation_inputs must contain CalculationInput instances or dicts, got {type(item).__name__}"
                     )
-            self.calculation_inputs = converted_inputs
+            self.calculation_inputs = tuple(converted_inputs)
 
         # SHA-256 hash validation (when provided)
         validate_sha256_hash(
@@ -412,10 +416,10 @@ class MetricValue:
         calc_inputs_raw = data.get("calculation_inputs")
         calc_inputs = None
         if calc_inputs_raw is not None:
-            calc_inputs = [
+            calc_inputs = tuple(
                 CalculationInput.from_dict(inp) if isinstance(inp, dict) else inp
                 for inp in calc_inputs_raw
-            ]
+            )
 
         return cls(
             name=name,
@@ -733,7 +737,7 @@ class MetricValue:
             source_file_sha256=source_file_sha256,
             calculation_formula="1000.0 / (clock_period_ns - wns_ns)",
             calculation_method="sta_effective_fmax_v1.0",
-            calculation_inputs=[input_clock, input_wns],
+            calculation_inputs=(input_clock, input_wns),
             description="Calculated effective maximum clock frequency accounting for WNS",
             notes=calc_notes,
             validation_status="PASSED",

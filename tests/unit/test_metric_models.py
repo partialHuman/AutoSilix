@@ -1,6 +1,7 @@
 """Unit tests for M1.4a metrics schema, data models, calculation provenance, and SHA-256 validation."""
 
 import json
+from dataclasses import FrozenInstanceError
 
 import pytest
 
@@ -1302,3 +1303,188 @@ def test_independent_reg2reg_fmax_availability():
     assert fmax_r2r.status == MeasurementStatus.TOOL_REPORTED
     assert fmax_r2r.value == 385.0
     assert fmax_r2r.calculation_inputs is None
+
+
+# =============================================================================
+# 10. Calculation Input Provenance Immutability Hardening
+# =============================================================================
+
+
+def test_calculation_input_frozen_immutability():
+    """Verify CalculationInput is a frozen dataclass preventing attribute reassignment."""
+    inp = CalculationInput(
+        name="clock_period",
+        value=2.80,
+        unit="ns",
+        source_metric="clock_period",
+        source_file="6_report.json",
+        source_file_sha256=VALID_HASH_A,
+        stage="finish",
+        clock="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+    )
+    # Reassigning any attribute must raise FrozenInstanceError
+    with pytest.raises(FrozenInstanceError):
+        inp.value = 999.0  # type: ignore[misc]
+
+    with pytest.raises(FrozenInstanceError):
+        inp.unit = "GHz"  # type: ignore[misc]
+
+    with pytest.raises(FrozenInstanceError):
+        inp.source_file = "modified.json"  # type: ignore[misc]
+
+    with pytest.raises(FrozenInstanceError):
+        inp.source_file_sha256 = VALID_HASH_B  # type: ignore[misc]
+
+    with pytest.raises(FrozenInstanceError):
+        inp.clock = "other_clock"  # type: ignore[misc]
+
+    with pytest.raises(FrozenInstanceError):
+        del inp.value  # type: ignore[misc]
+
+    # Verify original values remain intact
+    assert inp.value == 2.80
+    assert inp.unit == "ns"
+    assert inp.clock == "core_clock"
+
+
+def test_metric_value_calculation_inputs_stored_as_immutable_tuple():
+    """Verify MetricValue.calculation_inputs is normalized and stored as an immutable tuple."""
+    inp1 = CalculationInput(name="t_clk", value=2.5, unit="ns")
+    inp2 = CalculationInput(name="wns", value=-0.1, unit="ns")
+
+    # Pass as list
+    mv = MetricValue(
+        name="fmax_effective_mhz",
+        category=MetricCategory.TIMING,
+        value=384.6154,
+        unit="MHz",
+        status=MeasurementStatus.CALCULATED,
+        stage="finish",
+        calculation_formula="1000.0 / (t_clk - wns)",
+        calculation_method="sta_effective_fmax_v1.0",
+        calculation_inputs=[inp1, inp2],
+    )
+    assert isinstance(mv.calculation_inputs, tuple)
+    assert len(mv.calculation_inputs) == 2
+    assert mv.calculation_inputs[0] == inp1
+    assert mv.calculation_inputs[1] == inp2
+
+    # Attempting list mutation methods must raise AttributeError
+    with pytest.raises(AttributeError):
+        mv.calculation_inputs.append(inp1)  # type: ignore[attr-defined]
+
+    with pytest.raises(AttributeError):
+        mv.calculation_inputs.pop()  # type: ignore[attr-defined]
+
+    with pytest.raises(AttributeError):
+        mv.calculation_inputs.clear()  # type: ignore[attr-defined]
+
+    # Item assignment must raise TypeError
+    with pytest.raises(TypeError):
+        mv.calculation_inputs[0] = inp2  # type: ignore[index]
+
+
+def test_caller_reference_aliasing_and_defensive_copies():
+    """Verify modifying caller list or references does not mutate MetricValue.calculation_inputs."""
+    inp1 = CalculationInput(name="t_clk", value=2.5, unit="ns")
+    inp2 = CalculationInput(name="wns", value=-0.1, unit="ns")
+    caller_list = [inp1, inp2]
+
+    mv = MetricValue(
+        name="fmax_effective_mhz",
+        category=MetricCategory.TIMING,
+        value=384.6154,
+        unit="MHz",
+        status=MeasurementStatus.CALCULATED,
+        stage="finish",
+        calculation_formula="1000.0 / (t_clk - wns)",
+        calculation_method="sta_effective_fmax_v1.0",
+        calculation_inputs=caller_list,
+    )
+
+    # Caller mutates the list they passed
+    inp3 = CalculationInput(name="extra", value=0.0, unit="ns")
+    caller_list.append(inp3)
+    caller_list[0] = inp3
+
+    # MetricValue tuple must remain completely unchanged
+    assert len(mv.calculation_inputs) == 2
+    assert mv.calculation_inputs[0] == inp1
+    assert mv.calculation_inputs[1] == inp2
+
+
+def test_serialization_and_deserialization_immutability_isolation():
+    """Verify dictionary mutation after to_dict() or before/after from_dict() has zero side effects."""
+    inp1 = CalculationInput(
+        name="clock_period_ns",
+        value=2.80,
+        unit="ns",
+        source_metric="clock_period",
+        stage="finish",
+        clock="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+    )
+    mv = MetricValue(
+        name="fmax_effective_mhz",
+        category=MetricCategory.TIMING,
+        value=357.1429,
+        unit="MHz",
+        status=MeasurementStatus.CALCULATED,
+        stage="finish",
+        calculation_formula="1000.0 / clock_period_ns",
+        calculation_method="simple_fmax_v1.0",
+        calculation_inputs=[inp1],
+    )
+
+    # to_dict produces ordinary list for JSON array compatibility
+    d = mv.to_dict()
+    assert isinstance(d["calculation_inputs"], list)
+
+    # Caller mutates the dictionary returned by to_dict()
+    d["calculation_inputs"].append({"name": "tampered", "value": 999.0, "unit": "GHz"})
+    d["calculation_inputs"][0]["value"] = 0.001
+
+    # Original metric instance remains pristine
+    assert len(mv.calculation_inputs) == 1
+    assert mv.calculation_inputs[0].value == 2.80
+
+    # Deserialization creates an immutable tuple
+    clean_dict = mv.to_dict()
+    restored = MetricValue.from_dict(clean_dict)
+    assert isinstance(restored.calculation_inputs, tuple)
+    assert len(restored.calculation_inputs) == 1
+    assert restored.calculation_inputs[0].value == 2.80
+
+    # Mutating the clean_dict after deserialization does not affect restored metric
+    clean_dict["calculation_inputs"].clear()
+    assert len(restored.calculation_inputs) == 1
+
+
+def test_effective_fmax_provenance_immutability():
+    """Verify compute_effective_fmax produces frozen inputs and an immutable tuple."""
+    fmax = compute_effective_fmax(
+        clock_period_ns=2.50,
+        wns_ns=-0.05,
+        clock_name="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+        stage="finish",
+        source_file="6_report.json",
+        source_file_sha256=VALID_HASH_A,
+    )
+    assert fmax.status == MeasurementStatus.CALCULATED
+    assert isinstance(fmax.calculation_inputs, tuple)
+    assert len(fmax.calculation_inputs) == 2
+
+    # Inputs inside tuple must be frozen
+    for inp in fmax.calculation_inputs:
+        assert isinstance(inp, CalculationInput)
+        with pytest.raises(FrozenInstanceError):
+            inp.value = 123.0  # type: ignore[misc]
+
+    # Tuple cannot be appended to
+    with pytest.raises(AttributeError):
+        fmax.calculation_inputs.append(fmax.calculation_inputs[0])  # type: ignore[attr-defined]
