@@ -29,6 +29,29 @@ from autosilix.exceptions import (
 
 logger = logging.getLogger(__name__)
 
+ENV_DOCKER_TESTS_OPT_IN: str = "AUTOSILIX_RUN_DOCKER_TESTS"
+
+
+def is_docker_tests_opted_in() -> bool:
+    """Check if the user explicitly opted in to running live Docker integration tests."""
+    return os.environ.get(ENV_DOCKER_TESTS_OPT_IN, "").strip() == "1"
+
+
+def get_docker_test_skip_reason(timeout_seconds: float = 2.0) -> str | None:
+    """Determine skip reason for live Docker tests, or None if tests should execute."""
+    if not is_docker_tests_opted_in():
+        return (
+            f"Live Docker integration tests are skipped by default. "
+            f"Set {ENV_DOCKER_TESTS_OPT_IN}=1 to opt in."
+        )
+    status = DockerClient().check_daemon_available(timeout_seconds=timeout_seconds)
+    if not status.is_available:
+        return (
+            f"Explicit opt-in ({ENV_DOCKER_TESTS_OPT_IN}=1) detected, but the live Docker daemon "
+            f"is unreachable or stopped."
+        )
+    return None
+
 
 @dataclass
 class DaemonStatus:

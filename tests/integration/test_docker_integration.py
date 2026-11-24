@@ -1,28 +1,27 @@
 """Integration tests for real Docker daemon interaction and image verification.
 
-These tests are explicitly gated and skipped unless a live Docker daemon is running.
-They do NOT pull or replace images, preserving all host and container state.
+These tests are explicitly gated and SKIPPED by default.
+To execute live Docker tests, set AUTOSILIX_RUN_DOCKER_TESTS=1 in your environment:
+    PowerShell:
+        $env:AUTOSILIX_RUN_DOCKER_TESTS="1"; pytest -v tests/integration/test_docker_integration.py
+    Bash / POSIX:
+        AUTOSILIX_RUN_DOCKER_TESTS=1 pytest -v tests/integration/test_docker_integration.py
+
+These tests do NOT pull or replace images, preserving all host and container state.
 """
+
+from __future__ import annotations
 
 from pathlib import Path
 
 import pytest
 
+from autosilix.docker import get_docker_test_skip_reason
 from autosilix.docker.client import DockerClient
 from autosilix.exceptions import DockerImageNotFoundError
 
-
-def _is_docker_daemon_online() -> bool:
-    try:
-        return DockerClient().check_daemon_available(timeout_seconds=2.0).is_available
-    except Exception:
-        return False
-
-
-requires_docker = pytest.mark.skipif(
-    not _is_docker_daemon_online(),
-    reason="Live Docker daemon is unreachable or stopped (requires running Docker engine)",
-)
+skip_reason = get_docker_test_skip_reason()
+requires_docker = pytest.mark.skipif(skip_reason is not None, reason=skip_reason or "")
 
 
 @pytest.mark.docker
