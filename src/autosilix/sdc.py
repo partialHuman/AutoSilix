@@ -79,7 +79,7 @@ class SDCGenerator:
                 "# Proportional I/O Constraints",
                 f"set clk_io_pct {pct:.4f}",
                 f"set clk_port [get_ports {self.timing.clock_port}]",
-                "set all_inputs_wo_clk [remove_from_collection [all_inputs] $clk_port]",
+                "set all_inputs_wo_clk [all_inputs -no_clocks]",
                 "",
                 f"set_input_delay [expr {self.timing.clock_period_ns:.4f} * $clk_io_pct] "
                 f"-clock {vclk_name} $all_inputs_wo_clk",
@@ -90,7 +90,7 @@ class SDCGenerator:
             lines.extend([
                 "# Fixed / Zero I/O Constraints",
                 f"set clk_port [get_ports {self.timing.clock_port}]",
-                "set all_inputs_wo_clk [remove_from_collection [all_inputs] $clk_port]",
+                "set all_inputs_wo_clk [all_inputs -no_clocks]",
                 f"set_input_delay 0.0 -clock {vclk_name} $all_inputs_wo_clk",
                 f"set_output_delay 0.0 -clock {vclk_name} [all_outputs]",
             ])

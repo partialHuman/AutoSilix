@@ -333,7 +333,7 @@ class ORFSAdapter(ToolAdapter):
         try:
             identity_info = client.verify_image_identity(
                 expected_image_id=config.toolchain.docker.image_digest,
-                target_image=config.toolchain.docker.image,
+                image_name_or_id=config.toolchain.docker.image,
             )
         except (
             DockerDaemonUnreachableError,

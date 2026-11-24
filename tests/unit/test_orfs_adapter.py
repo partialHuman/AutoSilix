@@ -26,7 +26,11 @@ from autosilix.config import (
     ToolchainConfig,
     VirtualClockConfig,
 )
-from autosilix.docker.client import ContainerExecutionResult, DockerIdentityInfo
+from autosilix.docker.client import (
+    ContainerExecutionResult,
+    DockerClient,
+    DockerIdentityInfo,
+)
 from autosilix.docker.path import PathTranslator
 from autosilix.exceptions import (
     DockerDaemonUnreachableError,
@@ -171,7 +175,7 @@ def test_orfs_adapter_docker_command_construction(gcd_config: AutoSilixConfig, t
 
     adapter = ORFSAdapter("synthesis")
 
-    mock_client = MagicMock()
+    mock_client = MagicMock(spec=DockerClient)
     mock_identity = DockerIdentityInfo(
         image_id="sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347",
         repo_digests=[],
@@ -199,6 +203,12 @@ def test_orfs_adapter_docker_command_construction(gcd_config: AutoSilixConfig, t
     assert res.state == StageState.PASS
     assert res.exit_code == 0
 
+    # Verify verify_image_identity called with exact argument names
+    mock_client.verify_image_identity.assert_called_once_with(
+        expected_image_id=gcd_config.toolchain.docker.image_digest,
+        image_name_or_id=gcd_config.toolchain.docker.image,
+    )
+
     # Verify run_container called with exact arguments
     mock_client.run_container.assert_called_once()
     _, kwargs = mock_client.run_container.call_args
@@ -224,7 +234,7 @@ def test_orfs_adapter_error_handling_oom(gcd_config: AutoSilixConfig, tmp_path: 
     mgr.initialize_run_dir()
     adapter = ORFSAdapter("synthesis")
 
-    mock_client = MagicMock()
+    mock_client = MagicMock(spec=DockerClient)
     mock_client.verify_image_identity.return_value = DockerIdentityInfo(image_id="sha256:6810dbf0...")
     mock_client.run_container.side_effect = DockerOOMError("Container killed by OOM (exit code 137)")
 
@@ -242,7 +252,7 @@ def test_orfs_adapter_error_handling_timeout(gcd_config: AutoSilixConfig, tmp_pa
     mgr.initialize_run_dir()
     adapter = ORFSAdapter("synthesis")
 
-    mock_client = MagicMock()
+    mock_client = MagicMock(spec=DockerClient)
     mock_client.verify_image_identity.return_value = DockerIdentityInfo(image_id="sha256:6810dbf0...")
     mock_client.run_container.side_effect = DockerTimeoutError("Timed out after 300s")
 
@@ -260,7 +270,7 @@ def test_orfs_adapter_error_handling_identity_mismatch(gcd_config: AutoSilixConf
     mgr.initialize_run_dir()
     adapter = ORFSAdapter("synthesis")
 
-    mock_client = MagicMock()
+    mock_client = MagicMock(spec=DockerClient)
     mock_client.verify_image_identity.side_effect = DockerImageMismatchError("Image ID mismatch")
 
     with patch("autosilix.adapters.orfs.DockerClient", return_value=mock_client):
@@ -277,7 +287,7 @@ def test_orfs_adapter_error_handling_daemon_unreachable(gcd_config: AutoSilixCon
     mgr.initialize_run_dir()
     adapter = ORFSAdapter("synthesis")
 
-    mock_client = MagicMock()
+    mock_client = MagicMock(spec=DockerClient)
     mock_client.verify_image_identity.side_effect = DockerDaemonUnreachableError("Daemon unreachable")
 
     with patch("autosilix.adapters.orfs.DockerClient", return_value=mock_client):
@@ -294,7 +304,7 @@ def test_orfs_adapter_missing_checkpoint_fails(gcd_config: AutoSilixConfig, tmp_
     mgr.initialize_run_dir()
     adapter = ORFSAdapter("synthesis")
 
-    mock_client = MagicMock()
+    mock_client = MagicMock(spec=DockerClient)
     mock_client.verify_image_identity.return_value = DockerIdentityInfo(image_id="sha256:6810dbf0...")
     mock_client.run_container.return_value = ContainerExecutionResult(
         exit_code=0, classification="SUCCESS", stdout="OK", container_name="test_cnt"

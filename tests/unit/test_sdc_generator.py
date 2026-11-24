@@ -56,7 +56,7 @@ def test_sdc_generation_syntax(sample_timing_config: TimingConfig, sample_design
     assert "set_clock_uncertainty 0.0500 [get_clocks core_clock]" in sdc_text
     assert "create_clock -name vclk_core_clock -period 2.4000" in sdc_text
     assert "set clk_io_pct 0.2000" in sdc_text
-    assert "set all_inputs_wo_clk [remove_from_collection [all_inputs] $clk_port]" in sdc_text
+    assert "set all_inputs_wo_clk [all_inputs -no_clocks]" in sdc_text
     assert "set_input_delay [expr 2.4000 * $clk_io_pct] -clock vclk_core_clock $all_inputs_wo_clk" in sdc_text
     assert "set_output_delay [expr 2.4000 * $clk_io_pct] -clock vclk_core_clock [all_outputs]" in sdc_text
 
