@@ -1,10 +1,11 @@
-"""Unit tests for M1.4a metrics schema, data models, unavailable metrics, and SHA-256 validation."""
+"""Unit tests for M1.4a metrics schema, data models, calculation provenance, and SHA-256 validation."""
 
 import json
 
 import pytest
 
 from autosilix.metrics import (
+    CalculationInput,
     MeasurementStatus,
     MetricCategory,
     MetricRecord,
@@ -193,7 +194,6 @@ def test_unavailable_metric_without_source_hash():
 
 def test_unavailable_metric_diagnostic_reason_required():
     """Requirement: UNAVAILABLE metrics require a meaningful diagnostic reason."""
-    # Reject when notes, validation_status, and description are all None or empty
     with pytest.raises(ValueError, match="requires a meaningful diagnostic reason"):
         MetricValue(
             name="wns",
@@ -218,7 +218,6 @@ def test_unavailable_metric_diagnostic_reason_required():
             notes="   ",
         )
 
-    # Acceptance with description
     mv_desc = MetricValue(
         name="wns",
         category=MetricCategory.TIMING,
@@ -229,7 +228,6 @@ def test_unavailable_metric_diagnostic_reason_required():
     )
     assert mv_desc.status == MeasurementStatus.UNAVAILABLE
 
-    # Acceptance with validation_status
     mv_vs = MetricValue(
         name="wns",
         category=MetricCategory.TIMING,
@@ -275,10 +273,7 @@ def test_rejection_of_unavailable_with_numeric_values():
 
 
 def test_rejection_of_available_metrics_without_required_evidence():
-    """Requirement: Available metrics (MEASURED, TOOL_REPORTED, ESTIMATED) require source evidence
-
-    and CALCULATED metrics require calculation evidence.
-    """
+    """Requirement: Available metrics (MEASURED, TOOL_REPORTED, ESTIMATED) require source evidence."""
     # TOOL_REPORTED without source_file
     with pytest.raises(ValueError, match="requires source evidence"):
         MetricValue(
@@ -322,29 +317,6 @@ def test_rejection_of_available_metrics_without_required_evidence():
             source_file=None,
         )
 
-    # CALCULATED without formula or source_file
-    with pytest.raises(ValueError, match="requires calculation evidence"):
-        MetricValue(
-            name="comb_cells",
-            category=MetricCategory.AREA,
-            value=187,
-            status=MeasurementStatus.CALCULATED,
-            stage="synthesis",
-            source_file=None,
-            calculation_formula=None,
-        )
-
-    # CALCULATED with calculation_formula and no source_file succeeds
-    calc_ok = MetricValue(
-        name="comb_cells",
-        category=MetricCategory.AREA,
-        value=187,
-        status=MeasurementStatus.CALCULATED,
-        stage="synthesis",
-        calculation_formula="stdcell_count - sequential_cell_count",
-    )
-    assert calc_ok.status == MeasurementStatus.CALCULATED
-
 
 def test_rejection_of_none_value_for_reported_metrics():
     """Invariant: Active confidence tiers must provide a non-None value."""
@@ -366,6 +338,8 @@ def test_rejection_of_none_value_for_reported_metrics():
             status=MeasurementStatus.CALCULATED,
             stage="synthesis",
             calculation_formula="formula",
+            calculation_method="method_v1",
+            calculation_inputs=[CalculationInput(name="a", value=1, unit="count")],
         )
 
 
@@ -395,14 +369,12 @@ def test_unavailable_metric_factory():
 
 def test_sha256_hash_validation_valid():
     """Verify valid 64-character hexadecimal hashes in lowercase, uppercase, and mixed case."""
-    # Functional validator test
     validate_sha256_hash(None)
     validate_sha256_hash("a" * 64)
     validate_sha256_hash("F" * 64)
     validate_sha256_hash(VALID_HASH_A)
     validate_sha256_hash(VALID_HASH_B)
 
-    # MetricValue integration test
     mv = MetricValue(
         name="area",
         category=MetricCategory.AREA,
@@ -417,23 +389,18 @@ def test_sha256_hash_validation_valid():
 
 def test_sha256_hash_validation_invalid_length():
     """Verify hashes with length != 64 are rejected."""
-    # 63 characters
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 63"):
         validate_sha256_hash("a" * 63)
 
-    # 65 characters
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 65"):
         validate_sha256_hash("a" * 65)
 
-    # 32 characters (MD5 length)
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 32"):
         validate_sha256_hash("a" * 32)
 
-    # Empty string
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters, got length 0"):
         validate_sha256_hash("")
 
-    # In MetricValue constructor
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters"):
         MetricValue(
             name="area",
@@ -448,7 +415,6 @@ def test_sha256_hash_validation_invalid_length():
 
 def test_sha256_hash_validation_invalid_characters():
     """Verify hashes with non-hexadecimal characters are rejected."""
-    # Non-hex characters like 'g', 'z', symbols, spaces
     bad_hash_g = "g" * 64
     with pytest.raises(ValueError, match="contains invalid non-hexadecimal characters"):
         validate_sha256_hash(bad_hash_g)
@@ -461,14 +427,12 @@ def test_sha256_hash_validation_invalid_characters():
     with pytest.raises(ValueError, match="contains invalid non-hexadecimal characters"):
         validate_sha256_hash(bad_hash_space)
 
-    # Non-string type
     with pytest.raises(TypeError, match="must be a string or None"):
         validate_sha256_hash(1234567890)  # type: ignore[arg-type]
 
 
 def test_manifest_source_hash_validation():
     """Verify RunMetricsManifest validates hashes in source_file_hashes and add_metric."""
-    # Successful initialization with valid hash
     manifest = RunMetricsManifest(
         design_name="gcd",
         run_id="run_1",
@@ -478,7 +442,6 @@ def test_manifest_source_hash_validation():
     )
     assert manifest.source_file_hashes["report.json"] == VALID_HASH_A
 
-    # Rejection on malformed hash in constructor
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters"):
         RunMetricsManifest(
             design_name="gcd",
@@ -488,7 +451,6 @@ def test_manifest_source_hash_validation():
             source_file_hashes={"report.json": "malformed_hash"},
         )
 
-    # Rejection on malformed hash in add_metric
     bad_metric = MetricValue(
         name="area",
         category=MetricCategory.AREA,
@@ -498,12 +460,10 @@ def test_manifest_source_hash_validation():
         source_file="report.json",
         source_file_sha256=VALID_HASH_A,
     )
-    # Tamper with internal attribute directly to test add_metric boundary check
     object.__setattr__(bad_metric, "source_file_sha256", "invalid_length_hash")
     with pytest.raises(ValueError, match="must be exactly 64 hexadecimal characters"):
         manifest.add_metric(bad_metric)
 
-    # Adding unavailable metric without hash does not pollute source_file_hashes
     unavail = MetricValue.create_unavailable(
         name="drc",
         category=MetricCategory.DRC,
@@ -540,14 +500,12 @@ def test_serialization_and_deserialization_of_unavailable_metrics():
     assert d["source_file_sha256"] is None
     assert "Static timing analysis not executed" in d["notes"]
 
-    # JSON round-trip
     json_str = json.dumps(d)
     parsed_json = json.loads(json_str)
     assert parsed_json["value"] is None
     assert parsed_json["source_file"] is None
     assert parsed_json["source_file_sha256"] is None
 
-    # Deserialization from dict
     restored = MetricValue.from_dict(d)
     assert restored.name == "wns"
     assert restored.status == MeasurementStatus.UNAVAILABLE
@@ -585,7 +543,6 @@ def test_metric_value_roundtrip_dict():
     assert d["raw_value"] == 0.0028505
     assert d["raw_unit"] == "W"
 
-    # Deserialization round-trip
     restored = MetricValue.from_dict(d)
     assert restored.name == original.name
     assert restored.category == original.category
@@ -614,7 +571,7 @@ def test_metric_value_from_legacy_dict():
     assert mv.value == 124.50
     assert mv.unit == "um^2"
     assert mv.status == MeasurementStatus.TOOL_REPORTED
-    assert mv.category == MetricCategory.FLOW  # default fallback
+    assert mv.category == MetricCategory.FLOW
 
 
 def test_metric_value_from_legacy_unavailable_dict():
@@ -648,6 +605,12 @@ def test_historical_reconstruction_metadata():
         status=MeasurementStatus.CALCULATED,
         stage="finish",
         source_file="reports/m0_6/evidence/baseline_2p80_6_report.json",
+        calculation_formula="1000.0 / (clock_period_ns - wns_ns)",
+        calculation_method="historical_reconstruction_v1.0",
+        calculation_inputs=[
+            CalculationInput(name="clock_period_ns", value=2.80, unit="ns"),
+            CalculationInput(name="wns_ns", value=-0.0877, unit="ns"),
+        ],
         is_reconstructed=True,
         notes="Reconstructed from historical M0.6 experiment data; not natively generated.",
     )
@@ -656,6 +619,8 @@ def test_historical_reconstruction_metadata():
     assert d["is_reconstructed"] is True
     restored = MetricValue.from_dict(d)
     assert restored.is_reconstructed is True
+    assert restored.calculation_method == "historical_reconstruction_v1.0"
+    assert len(restored.calculation_inputs) == 2
 
 
 # =============================================================================
@@ -680,7 +645,6 @@ def test_independent_fmax_availability_when_wns_missing():
     assert fmax_reg2reg.value == 363.42
     assert "Internal register-to-register paths only" in fmax_reg2reg.notes
 
-    # In synthesis or partial timing without WNS:
     fmax_eff = compute_effective_fmax(
         clock_period_ns=2.80,
         wns_ns=None,  # WNS missing
@@ -707,8 +671,7 @@ def test_independent_fmax_availability_when_wns_missing():
 def test_effective_fmax_calculation_valid():
     """Clarification 2 (Valid Calculation): Verify formula T_eff = T_period - WNS,
 
-    F_eff = 1000.0 / T_eff.
-    Target period 2.80 ns, WNS -0.0877 ns -> T_eff = 2.8877 ns -> F_eff = 346.2964 MHz.
+    F_eff = 1000.0 / T_eff. Retains explicit calculation inputs and context.
     """
     fmax_eff = compute_effective_fmax(
         clock_period_ns=2.80,
@@ -718,6 +681,7 @@ def test_effective_fmax_calculation_valid():
         analysis_scope="signoff",
         stage="finish",
         source_file="reports/6_report.json",
+        source_file_sha256=VALID_HASH_A,
     )
     assert fmax_eff.name == "fmax_effective_mhz"
     assert fmax_eff.category == MetricCategory.TIMING
@@ -727,6 +691,28 @@ def test_effective_fmax_calculation_valid():
     assert fmax_eff.validation_status == "PASSED"
     assert "T_eff=2.8877 ns" in fmax_eff.notes
     assert fmax_eff.calculation_formula == "1000.0 / (clock_period_ns - wns_ns)"
+    assert fmax_eff.calculation_method == "sta_effective_fmax_v1.0"
+    assert fmax_eff.calculation_inputs is not None
+    assert len(fmax_eff.calculation_inputs) == 2
+
+    # Check clock_period input snapshot
+    in_clk = fmax_eff.calculation_inputs[0]
+    assert in_clk.name == "clock_period_ns"
+    assert in_clk.value == 2.80
+    assert in_clk.unit == "ns"
+    assert in_clk.clock == "core_clock"
+    assert in_clk.corner == "typical"
+    assert in_clk.analysis_scope == "signoff"
+
+    # Check wns input snapshot
+    in_wns = fmax_eff.calculation_inputs[1]
+    assert in_wns.name == "wns_ns"
+    assert in_wns.value == -0.0877
+    assert in_wns.unit == "ns"
+    assert in_wns.clock == "core_clock"
+    assert in_wns.corner == "typical"
+    assert in_wns.analysis_scope == "signoff"
+    assert in_wns.source_file_sha256 == VALID_HASH_A
 
 
 def test_effective_fmax_missing_clock_period():
@@ -746,7 +732,7 @@ def test_effective_fmax_clock_mismatch():
         clock_period_ns=2.80,
         wns_ns=-0.05,
         clock_name="core_clock",
-        wns_clock_name="vclk_core_clock",  # Mismatch
+        wns_clock_name="vclk_core_clock",
     )
     assert fmax_eff.status == MeasurementStatus.INVALID
     assert fmax_eff.value is None
@@ -759,7 +745,7 @@ def test_effective_fmax_corner_mismatch():
         clock_period_ns=2.80,
         wns_ns=-0.05,
         corner="typical",
-        wns_corner="slow",  # Mismatch
+        wns_corner="slow",
     )
     assert fmax_eff.status == MeasurementStatus.INVALID
     assert fmax_eff.value is None
@@ -772,7 +758,7 @@ def test_effective_fmax_analysis_scope_mismatch():
         clock_period_ns=2.80,
         wns_ns=-0.05,
         analysis_scope="signoff",
-        wns_analysis_scope="synthesis",  # Mismatch
+        wns_analysis_scope="synthesis",
     )
     assert fmax_eff.status == MeasurementStatus.INVALID
     assert fmax_eff.value is None
@@ -873,12 +859,9 @@ def test_run_metrics_manifest_lifecycle():
     assert not manifest.has_metric("nonexistent")
     assert manifest.get_metric("stdcell_area") == m1
 
-    # SHA-256 registration check
     assert manifest.source_file_hashes.get("reports/1_synth.json") == VALID_HASH_A
-    # Unavailable metric does not register None in source_file_hashes
     assert None not in manifest.source_file_hashes
 
-    # Category and status subset filtering
     avail = manifest.available_metrics()
     assert "stdcell_area" in avail
     assert "wns" not in avail
@@ -937,7 +920,7 @@ def test_run_metrics_manifest_schema_validation():
     """Verify RunMetricsManifest rejects incompatible schema versions or empty names."""
     with pytest.raises(ValueError, match="Unsupported schema version"):
         RunMetricsManifest(
-            schema_version="1.0.0",  # Requires 2.x
+            schema_version="1.0.0",
             design_name="gcd",
             run_id="run_1",
             platform="sky130hd",
@@ -967,10 +950,7 @@ def test_run_metrics_manifest_schema_validation():
 
 
 def test_backward_compatibility_manifest_format():
-    """Verify to_dict format conforms to expectations of Manifest.metrics consumers
-
-    (RunComparator, ReportGenerator: requires value, unit, stage, source_file).
-    """
+    """Verify to_dict format conforms to expectations of Manifest.metrics consumers."""
     mv = MetricValue(
         name="stdcell_area",
         category=MetricCategory.AREA,
@@ -1003,3 +983,322 @@ def test_backward_compatibility_legacy_imports():
     assert rec.to_dict()["value"] == 10.0
 
     assert hasattr(MetricsExtractor, "extract_all")
+
+
+# =============================================================================
+# 10. Explicit Calculation Input Provenance Tests (M1.4a Corrective Pass 2)
+# =============================================================================
+
+
+def test_calculated_metric_with_complete_input_snapshots():
+    """Requirement 1: Valid calculated metric with complete input snapshots."""
+    input_total = CalculationInput(
+        name="stdcell_count",
+        value=222,
+        unit="count",
+        source_metric="stdcell_count",
+        source_file="1_synth.json",
+        source_file_sha256=VALID_HASH_A,
+        stage="synthesis",
+    )
+    input_seq = CalculationInput(
+        name="sequential_cell_count",
+        value=35,
+        unit="count",
+        source_metric="sequential_cell_count",
+        source_file="1_2_yosys.log",
+        stage="synthesis",
+    )
+
+    mv = MetricValue(
+        name="combinational_cell_count",
+        category=MetricCategory.AREA,
+        value=187,
+        unit="count",
+        status=MeasurementStatus.CALCULATED,
+        stage="synthesis",
+        calculation_formula="stdcell_count - sequential_cell_count",
+        calculation_method="cell_subtraction_v1.0",
+        calculation_inputs=[input_total, input_seq],
+    )
+    assert mv.status == MeasurementStatus.CALCULATED
+    assert mv.calculation_formula == "stdcell_count - sequential_cell_count"
+    assert mv.calculation_method == "cell_subtraction_v1.0"
+    assert len(mv.calculation_inputs) == 2
+    assert mv.calculation_inputs[0].name == "stdcell_count"
+    assert mv.calculation_inputs[0].value == 222
+    assert mv.calculation_inputs[0].unit == "count"
+    assert mv.calculation_inputs[1].name == "sequential_cell_count"
+    assert mv.calculation_inputs[1].value == 35
+
+
+def test_calculated_metric_with_stable_input_references():
+    """Requirement 2: Valid calculated metric with stable input references via from_metric."""
+    parent_metric = MetricValue(
+        name="clock_period",
+        category=MetricCategory.TIMING,
+        value=2.80,
+        unit="ns",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="synthesis",
+        source_file="constraint.sdc",
+        source_file_sha256=VALID_HASH_A,
+    )
+    snapshot = CalculationInput.from_metric(
+        parent_metric,
+        clock="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+    )
+    assert snapshot.name == "clock_period"
+    assert snapshot.source_metric == "clock_period"
+    assert snapshot.value == 2.80
+    assert snapshot.unit == "ns"
+    assert snapshot.source_file == "constraint.sdc"
+    assert snapshot.source_file_sha256 == VALID_HASH_A
+    assert snapshot.clock == "core_clock"
+
+
+def test_rejection_of_formula_without_input_provenance():
+    """Requirement 3: Rejection of formula without input provenance.
+
+    A source report by itself must not satisfy the calculation-input requirement.
+    """
+    # Formula provided, but calculation_inputs is None
+    with pytest.raises(ValueError, match="requires at least one explicit calculation input"):
+        MetricValue(
+            name="comb_cells",
+            category=MetricCategory.AREA,
+            value=187,
+            status=MeasurementStatus.CALCULATED,
+            stage="synthesis",
+            calculation_formula="stdcell_count - sequential_cell_count",
+            calculation_method="method_v1",
+            calculation_inputs=None,
+        )
+
+    # Formula provided, but calculation_inputs is empty list
+    with pytest.raises(ValueError, match="requires at least one explicit calculation input"):
+        MetricValue(
+            name="comb_cells",
+            category=MetricCategory.AREA,
+            value=187,
+            status=MeasurementStatus.CALCULATED,
+            stage="synthesis",
+            calculation_formula="stdcell_count - sequential_cell_count",
+            calculation_method="method_v1",
+            calculation_inputs=[],
+        )
+
+    # Source file provided, but no calculation_inputs
+    with pytest.raises(ValueError, match="requires a non-empty 'calculation_formula'"):
+        MetricValue(
+            name="comb_cells",
+            category=MetricCategory.AREA,
+            value=187,
+            status=MeasurementStatus.CALCULATED,
+            stage="synthesis",
+            source_file="report.json",
+            calculation_formula=None,
+            calculation_method="method_v1",
+            calculation_inputs=[CalculationInput(name="x", value=1, unit="count")],
+        )
+
+
+def test_rejection_of_input_without_units():
+    """Requirement 4: Rejection of input without units."""
+    with pytest.raises(ValueError, match="requires a non-empty unit string"):
+        CalculationInput(
+            name="clk",
+            value=2.80,
+            unit="",
+        )
+
+    with pytest.raises(ValueError, match="requires a non-empty unit string"):
+        CalculationInput(
+            name="clk",
+            value=2.80,
+            unit="   ",
+        )
+
+    with pytest.raises(ValueError, match="requires a non-empty unit string"):
+        CalculationInput(
+            name="clk",
+            value=2.80,
+            unit=None,  # type: ignore[arg-type]
+        )
+
+
+def test_rejection_of_missing_calculation_method():
+    """Requirement 5: Rejection of missing calculation method/version."""
+    valid_input = CalculationInput(name="a", value=1.0, unit="ns")
+
+    with pytest.raises(ValueError, match="requires a non-empty 'calculation_method'"):
+        MetricValue(
+            name="fmax",
+            category=MetricCategory.TIMING,
+            value=350.0,
+            status=MeasurementStatus.CALCULATED,
+            stage="finish",
+            calculation_formula="1000.0 / T_eff",
+            calculation_method=None,
+            calculation_inputs=[valid_input],
+        )
+
+    with pytest.raises(ValueError, match="requires a non-empty 'calculation_method'"):
+        MetricValue(
+            name="fmax",
+            category=MetricCategory.TIMING,
+            value=350.0,
+            status=MeasurementStatus.CALCULATED,
+            stage="finish",
+            calculation_formula="1000.0 / T_eff",
+            calculation_method="   ",
+            calculation_inputs=[valid_input],
+        )
+
+
+def test_preservation_of_input_values_through_json_roundtrip():
+    """Requirement 6: Preservation of input values through JSON round-trip."""
+    input_1 = CalculationInput(
+        name="clock_period_ns",
+        value=2.80,
+        unit="ns",
+        source_metric="clock_period",
+        stage="finish",
+        clock="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+    )
+    input_2 = CalculationInput(
+        name="wns_ns",
+        value=-0.0877,
+        unit="ns",
+        source_metric="worst_negative_slack",
+        source_file="6_report.json",
+        source_file_sha256=VALID_HASH_A,
+        stage="finish",
+        clock="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+    )
+
+    original = MetricValue(
+        name="fmax_effective_mhz",
+        category=MetricCategory.TIMING,
+        value=346.2964,
+        unit="MHz",
+        status=MeasurementStatus.CALCULATED,
+        stage="finish",
+        source_file="6_report.json",
+        source_file_sha256=VALID_HASH_A,
+        calculation_formula="1000.0 / (clock_period_ns - wns_ns)",
+        calculation_method="sta_effective_fmax_v1.0",
+        calculation_inputs=[input_1, input_2],
+    )
+
+    d = original.to_dict()
+    assert d["calculation_method"] == "sta_effective_fmax_v1.0"
+    assert d["calculation_formula"] == "1000.0 / (clock_period_ns - wns_ns)"
+    assert len(d["calculation_inputs"]) == 2
+    assert d["calculation_inputs"][0]["value"] == 2.80
+    assert d["calculation_inputs"][1]["value"] == -0.0877
+
+    # JSON round-trip
+    json_str = json.dumps(d)
+    restored = MetricValue.from_dict(json.loads(json_str))
+
+    assert restored.name == original.name
+    assert restored.value == original.value
+    assert restored.status == MeasurementStatus.CALCULATED
+    assert restored.calculation_method == "sta_effective_fmax_v1.0"
+    assert len(restored.calculation_inputs) == 2
+    assert restored.calculation_inputs[0].name == "clock_period_ns"
+    assert restored.calculation_inputs[0].value == 2.80
+    assert restored.calculation_inputs[0].unit == "ns"
+    assert restored.calculation_inputs[0].clock == "core_clock"
+    assert restored.calculation_inputs[1].name == "wns_ns"
+    assert restored.calculation_inputs[1].value == -0.0877
+    assert restored.calculation_inputs[1].source_file_sha256 == VALID_HASH_A
+
+
+def test_preservation_of_clock_corner_scope_context():
+    """Requirement 7: Preservation of clock, corner, and analysis scope context."""
+    inp = CalculationInput(
+        name="param",
+        value=1.5,
+        unit="V",
+        clock="clk_core",
+        corner="slow_corner_0.9V",
+        analysis_scope="sta_signoff",
+    )
+    d = inp.to_dict()
+    assert d["clock"] == "clk_core"
+    assert d["corner"] == "slow_corner_0.9V"
+    assert d["analysis_scope"] == "sta_signoff"
+
+    restored = CalculationInput.from_dict(d)
+    assert restored.clock == "clk_core"
+    assert restored.corner == "slow_corner_0.9V"
+    assert restored.analysis_scope == "sta_signoff"
+
+
+def test_backward_compatibility_for_non_calculated_metrics():
+    """Requirement 8: Backward compatibility for non-calculated metrics."""
+    # TOOL_REPORTED metrics do not require calculation_inputs or calculation_method
+    m_reported = MetricValue(
+        name="area",
+        category=MetricCategory.AREA,
+        value=100.0,
+        unit="um^2",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="synth",
+        source_file="synth.json",
+    )
+    assert m_reported.calculation_inputs is None
+    assert m_reported.calculation_method is None
+
+    # UNAVAILABLE metrics do not require calculation_inputs
+    m_unavail = MetricValue.create_unavailable(
+        name="wns",
+        category=MetricCategory.TIMING,
+        stage="synth",
+        reason="Not run",
+    )
+    assert m_unavail.calculation_inputs is None
+    assert m_unavail.calculation_method is None
+
+
+def test_existing_effective_fmax_behavior():
+    """Requirement 9: compute_effective_fmax records calculation input provenance."""
+    fmax = compute_effective_fmax(
+        clock_period_ns=2.50,
+        wns_ns=-0.05,
+        clock_name="core_clock",
+        corner="typical",
+        analysis_scope="signoff",
+        stage="finish",
+        source_file="6_report.json",
+        source_file_sha256=VALID_HASH_A,
+    )
+    assert fmax.status == MeasurementStatus.CALCULATED
+    assert fmax.value == pytest.approx(1000.0 / (2.50 - (-0.05)), rel=1e-4)
+    assert fmax.calculation_method == "sta_effective_fmax_v1.0"
+    assert len(fmax.calculation_inputs) == 2
+    assert fmax.calculation_inputs[0].name == "clock_period_ns"
+    assert fmax.calculation_inputs[0].value == 2.50
+    assert fmax.calculation_inputs[1].name == "wns_ns"
+    assert fmax.calculation_inputs[1].value == -0.05
+
+
+def test_independent_reg2reg_fmax_availability():
+    """Requirement 10: Independent register-to-register Fmax availability."""
+    fmax_r2r = MetricValue.create_fmax_reg2reg(
+        value=385.0,
+        unit="MHz",
+        stage="finish",
+        source_file="6_report.json",
+    )
+    assert fmax_r2r.status == MeasurementStatus.TOOL_REPORTED
+    assert fmax_r2r.value == 385.0
+    assert fmax_r2r.calculation_inputs is None

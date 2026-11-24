@@ -72,6 +72,98 @@ class MetricCategory(str, Enum):
 
 
 @dataclass
+class CalculationInput:
+    """Snapshot of an input metric used in a deterministic calculation.
+
+    Retains the exact value, unit, stable reference, evidence, and execution
+    context (clock, corner, analysis_scope) used at calculation time for auditability.
+    """
+
+    name: str
+    value: float | int | str
+    unit: str
+    source_metric: str | None = None
+    source_file: str | None = None
+    source_file_sha256: str | None = None
+    stage: str | None = None
+    clock: str | None = None
+    corner: str | None = None
+    analysis_scope: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("CalculationInput 'name' must be a non-empty string.")
+        if self.value is None:
+            raise ValueError(f"CalculationInput '{self.name}' must have a non-None value.")
+        if not isinstance(self.unit, str) or not self.unit.strip():
+            raise ValueError(f"CalculationInput '{self.name}' requires a non-empty unit string.")
+        if self.source_file_sha256 is not None:
+            validate_sha256_hash(
+                self.source_file_sha256,
+                field_name=f"CalculationInput '{self.name}' source_file_sha256",
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert to dictionary for JSON serialization."""
+        return {
+            "name": self.name,
+            "value": self.value,
+            "unit": self.unit,
+            "source_metric": self.source_metric,
+            "source_file": self.source_file,
+            "source_file_sha256": self.source_file_sha256,
+            "stage": self.stage,
+            "clock": self.clock,
+            "corner": self.corner,
+            "analysis_scope": self.analysis_scope,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CalculationInput:
+        """Construct CalculationInput from dictionary."""
+        if not isinstance(data, dict):
+            raise TypeError(f"Expected dict for CalculationInput, got {type(data).__name__}")
+        return cls(
+            name=data.get("name", ""),
+            value=data.get("value"),
+            unit=data.get("unit", ""),
+            source_metric=data.get("source_metric"),
+            source_file=data.get("source_file"),
+            source_file_sha256=data.get("source_file_sha256"),
+            stage=data.get("stage"),
+            clock=data.get("clock"),
+            corner=data.get("corner"),
+            analysis_scope=data.get("analysis_scope"),
+        )
+
+    @classmethod
+    def from_metric(
+        cls,
+        metric: MetricValue,
+        clock: str | None = None,
+        corner: str | None = None,
+        analysis_scope: str | None = None,
+    ) -> CalculationInput:
+        """Create a CalculationInput snapshot directly from a MetricValue record."""
+        if metric.value is None:
+            raise ValueError(
+                f"Cannot create CalculationInput from unavailable metric '{metric.name}' with value=None."
+            )
+        return cls(
+            name=metric.name,
+            value=metric.value,
+            unit=metric.unit or "-",
+            source_metric=metric.name,
+            source_file=metric.source_file,
+            source_file_sha256=metric.source_file_sha256,
+            stage=metric.stage,
+            clock=clock,
+            corner=corner,
+            analysis_scope=analysis_scope,
+        )
+
+
+@dataclass
 class MetricValue:
     """Strongly-typed individual metric with full provenance and confidence attribution.
 
@@ -80,7 +172,8 @@ class MetricValue:
     2. UNAVAILABLE metrics require a meaningful diagnostic reason in notes, validation_status,
        or description, but do not require source_file or source_file_sha256.
     3. Available metrics (MEASURED, TOOL_REPORTED, ESTIMATED) require value != None and source_file.
-    4. CALCULATED metrics require value != None and calculation evidence (formula or source_file).
+    4. CALCULATED metrics require value != None, a non-empty calculation_formula, a non-empty
+       calculation_method, and at least one explicit calculation input in calculation_inputs.
     5. When supplied, SHA-256 hashes must be exactly 64 hexadecimal characters.
     """
 
@@ -100,6 +193,8 @@ class MetricValue:
     extraction_timestamp: str | None = None
     description: str | None = None
     calculation_formula: str | None = None
+    calculation_method: str | None = None
+    calculation_inputs: list[CalculationInput] | None = None
     notes: str | None = None
     is_reconstructed: bool = False
     validation_status: str | None = None
@@ -187,23 +282,69 @@ class MetricValue:
                     f"Metric '{self.name}' with status 'CALCULATED' must provide a non-None value. "
                     "Use MeasurementStatus.UNAVAILABLE or INVALID if calculation inputs are missing."
                 )
-            # Rule 6: CALCULATED metrics require calculation evidence (calculation_formula or source_file)
-            has_calc_evidence = bool(
-                (self.calculation_formula and self.calculation_formula.strip())
-                or (self.source_file and isinstance(self.source_file, str) and self.source_file.strip())
-            )
-            if not has_calc_evidence:
+            # Rule 6: CALCULATED metrics require a non-empty calculation_formula
+            if (
+                not self.calculation_formula
+                or not isinstance(self.calculation_formula, str)
+                or not self.calculation_formula.strip()
+            ):
                 raise ValueError(
-                    f"Calculated metric '{self.name}' requires calculation evidence "
-                    "(calculation_formula or source_file)."
+                    f"Calculated metric '{self.name}' requires a non-empty 'calculation_formula'."
                 )
+            # Rule 7: CALCULATED metrics require a non-empty calculation_method/version
+            if (
+                not self.calculation_method
+                or not isinstance(self.calculation_method, str)
+                or not self.calculation_method.strip()
+            ):
+                raise ValueError(
+                    f"Calculated metric '{self.name}' requires a non-empty 'calculation_method' "
+                    "(e.g. calculation method and version identifier)."
+                )
+            # Rule 8: CALCULATED metrics require at least one explicit calculation input
+            if (
+                not self.calculation_inputs
+                or not isinstance(self.calculation_inputs, list)
+                or len(self.calculation_inputs) == 0
+            ):
+                raise ValueError(
+                    f"Calculated metric '{self.name}' requires at least one explicit calculation input "
+                    "in 'calculation_inputs'. A source file alone does not satisfy calculation input provenance."
+                )
+            converted_inputs: list[CalculationInput] = []
+            for item in self.calculation_inputs:
+                if isinstance(item, CalculationInput):
+                    converted_inputs.append(item)
+                elif isinstance(item, dict):
+                    converted_inputs.append(CalculationInput.from_dict(item))
+                else:
+                    raise TypeError(
+                        f"calculation_inputs must contain CalculationInput instances or dicts, got {type(item).__name__}"
+                    )
+            self.calculation_inputs = converted_inputs
 
         elif self.status == MeasurementStatus.INVALID:
-            # Rule 7: INVALID metrics preserve available failure evidence; if source_file provided, validate
+            # Rule 9: INVALID metrics preserve available failure evidence; if source_file provided, validate
             if self.source_file is not None and (
                 not isinstance(self.source_file, str) or not self.source_file.strip()
             ):
                 raise ValueError("Source file, when provided, must be a non-empty string.")
+
+        # Non-calculated statuses may optionally carry calculation_inputs; validate if present
+        if self.status != MeasurementStatus.CALCULATED and self.calculation_inputs is not None:
+            if not isinstance(self.calculation_inputs, list):
+                raise TypeError("calculation_inputs must be a list of CalculationInput or dicts.")
+            converted_inputs = []
+            for item in self.calculation_inputs:
+                if isinstance(item, CalculationInput):
+                    converted_inputs.append(item)
+                elif isinstance(item, dict):
+                    converted_inputs.append(CalculationInput.from_dict(item))
+                else:
+                    raise TypeError(
+                        f"calculation_inputs must contain CalculationInput instances or dicts, got {type(item).__name__}"
+                    )
+            self.calculation_inputs = converted_inputs
 
         # SHA-256 hash validation (when provided)
         validate_sha256_hash(
@@ -233,6 +374,12 @@ class MetricValue:
             "extraction_timestamp": self.extraction_timestamp,
             "description": self.description,
             "calculation_formula": self.calculation_formula,
+            "calculation_method": self.calculation_method,
+            "calculation_inputs": (
+                [inp.to_dict() for inp in self.calculation_inputs]
+                if self.calculation_inputs is not None
+                else None
+            ),
             "notes": self.notes,
             "is_reconstructed": self.is_reconstructed,
             "validation_status": self.validation_status,
@@ -262,6 +409,14 @@ class MetricValue:
             else:
                 status_raw = MeasurementStatus.TOOL_REPORTED.value
 
+        calc_inputs_raw = data.get("calculation_inputs")
+        calc_inputs = None
+        if calc_inputs_raw is not None:
+            calc_inputs = [
+                CalculationInput.from_dict(inp) if isinstance(inp, dict) else inp
+                for inp in calc_inputs_raw
+            ]
+
         return cls(
             name=name,
             category=cat_raw,
@@ -279,6 +434,8 @@ class MetricValue:
             extraction_timestamp=data.get("extraction_timestamp"),
             description=description,
             calculation_formula=data.get("calculation_formula"),
+            calculation_method=data.get("calculation_method"),
+            calculation_inputs=calc_inputs,
             notes=notes,
             is_reconstructed=data.get("is_reconstructed", False),
             validation_status=validation_status,
@@ -386,8 +543,8 @@ class MetricValue:
         4. Units must be normalized nanoseconds (T_period > 0).
         5. Effective period (T_period - WNS) must be strictly positive.
 
-        If any prerequisite fails or is missing, returns an explicit UNAVAILABLE or INVALID
-        result with full diagnostic context in notes and validation_status.
+        If all prerequisites pass, emits CALCULATED metric with complete input snapshots
+        recording exact values, units, and clock/corner/scope context for reproducibility.
         """
         metric_name = "fmax_effective_mhz"
 
@@ -541,6 +698,30 @@ class MetricValue:
         if notes:
             calc_notes = f"{notes} {calc_notes}"
 
+        # Capture explicit calculation input snapshots for auditability
+        input_clock = CalculationInput(
+            name="clock_period_ns",
+            value=float(clock_period_ns),
+            unit="ns",
+            source_metric="clock_period",
+            stage=stage,
+            clock=clock_name,
+            corner=corner,
+            analysis_scope=analysis_scope,
+        )
+        input_wns = CalculationInput(
+            name="wns_ns",
+            value=float(wns_ns),
+            unit="ns",
+            source_metric="worst_negative_slack",
+            source_file=source_file,
+            source_file_sha256=source_file_sha256,
+            stage=stage,
+            clock=clock_name,
+            corner=corner,
+            analysis_scope=analysis_scope,
+        )
+
         return cls(
             name=metric_name,
             category=MetricCategory.TIMING,
@@ -551,6 +732,8 @@ class MetricValue:
             source_file=source_file,
             source_file_sha256=source_file_sha256,
             calculation_formula="1000.0 / (clock_period_ns - wns_ns)",
+            calculation_method="sta_effective_fmax_v1.0",
+            calculation_inputs=[input_clock, input_wns],
             description="Calculated effective maximum clock frequency accounting for WNS",
             notes=calc_notes,
             validation_status="PASSED",
