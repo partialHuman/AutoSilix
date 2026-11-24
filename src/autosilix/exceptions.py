@@ -74,3 +74,45 @@ class MetricsExtractionError(AutoSilixError):
 
 class IncompatibleComparisonError(AutoSilixError):
     """Raised when attempting to compare incompatible runs (e.g. mismatched designs/PDKs)."""
+
+
+# ---------------------------------------------------------------------------
+# Docker and Container Execution Exceptions (Phase M1.2)
+# ---------------------------------------------------------------------------
+
+
+class DockerError(AutoSilixError):
+    """Base exception for all Docker and container execution errors."""
+
+
+class DockerSecurityError(DockerError):
+    """Raised when a path or volume mount violates container security boundaries."""
+
+
+class DockerDaemonUnreachableError(DockerError):
+    """Raised when the Docker daemon is unreachable or stopped."""
+
+
+class DockerImageNotFoundError(DockerError):
+    """Raised when a required Docker image cannot be found locally or inspected."""
+
+
+class DockerImageMismatchError(DockerError):
+    """Raised when the local Docker Image ID does not match the expected pinned ID."""
+
+
+class DockerRepoDigestMismatchError(DockerError):
+    """Raised when the registry RepoDigest does not match the expected digest."""
+
+
+class DockerTimeoutError(DockerError):
+    """Raised when a container execution exceeds the configured timeout."""
+
+
+class DockerOOMError(DockerError):
+    """Raised when a container is killed due to Out of Memory (OOM, exit code 137)."""
+
+
+class DockerContainerError(DockerError):
+    """Raised when container execution fails or exits with an unexpected exit code."""
+
