@@ -1,0 +1,41 @@
+schema_version: "2.0"
+
+design:
+  name: "gcd"
+  top_module: "gcd"
+  sources:
+    - "experiments/gcd/exp01/gcd.v"
+
+platform:
+  name: "sky130hd"
+  standard_cell_variant: "sky130_fd_sc_hd"
+
+timing:
+  clock_name: "core_clock"
+  clock_port: "clk"
+  clock_period_ns: 2.40
+  clock_uncertainty_ns: 0.05
+  proportional_io:
+    enabled: true
+    input_delay_pct: 0.20
+    output_delay_pct: 0.20
+  virtual_clock:
+    enabled: true
+    name: "vclk_core_clock"
+
+physical:
+  core_utilization: 0.40
+  core_aspect_ratio: 1.0
+  core_margin_um: 10.0
+
+toolchain:
+  backend: "orfs"
+  execution_mode: "docker"
+  docker:
+    image: "openroad/orfs:latest"
+    image_digest: "sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347"
+    container_workspace: "/workspace"
+    orfs_root: "/OpenROAD-flow-scripts"
+  threads: 8
+  timeout_seconds: 3600
+  clean_build: false
