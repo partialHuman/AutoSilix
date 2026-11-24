@@ -12,6 +12,12 @@ from autosilix.metrics.models import (
     RunMetricsManifest,
     compute_effective_fmax,
 )
+from autosilix.metrics.parsers import (
+    BaseReportParser,
+    OrfsSynthJsonParser,
+    YosysLogParser,
+    YosysStatParser,
+)
 
 __all__ = [
     # M1.4a versioned models
@@ -21,6 +27,11 @@ __all__ = [
     "MetricValue",
     "RunMetricsManifest",
     "compute_effective_fmax",
+    # M1.4b synthesis parsers
+    "BaseReportParser",
+    "OrfsSynthJsonParser",
+    "YosysLogParser",
+    "YosysStatParser",
     # Legacy backward-compatibility exports
     "MetricRecord",
     "MetricsExtractor",
