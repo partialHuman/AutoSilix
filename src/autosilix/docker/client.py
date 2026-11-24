@@ -48,6 +48,7 @@ class DockerIdentityInfo:
     repo_digests: list[str] = field(default_factory=list)
     repo_tags: list[str] = field(default_factory=list)
     is_repo_digest_verified: bool = False
+    repo_digest_status: str = "UNVERIFIED"  # "VERIFIED" | "UNVERIFIED"
     created_at: str | None = None
     size_bytes: int | None = None
 
@@ -64,14 +65,21 @@ class ContainerExecutionResult:
     duration_seconds: float = 0.0
     container_name: str = ""
     log_file: str | None = None
+    container_state: dict = field(default_factory=dict)
 
 
 def classify_exit_code(exit_code: int, oom_killed: bool = False, timed_out: bool = False) -> str:
-    """Classify container exit code into standard AutoSilix stage status taxonomy."""
-    if oom_killed or (exit_code == 137 and not timed_out):
+    """Classify container exit code into standard AutoSilix stage status taxonomy.
+
+    Enforces affirmative evidence requirements:
+    - OOM classification requires affirmative Docker evidence (oom_killed == True).
+    - Timeout classification requires AutoSilix execution context (timed_out == True).
+    - Unexplained 137 or 143 exits are classified as ambiguous external terminations.
+    """
+    if oom_killed:
         return "OUT_OF_MEMORY"
-    if timed_out or exit_code == 143:
-        return "TERMINATED_SIGTERM"
+    if timed_out:
+        return "TIMEOUT"
     if exit_code == 0:
         return "SUCCESS"
     if exit_code == 125:
@@ -80,7 +88,12 @@ def classify_exit_code(exit_code: int, oom_killed: bool = False, timed_out: bool
         return "COMMAND_INVOKE_ERROR"
     if exit_code == 127:
         return "COMMAND_NOT_FOUND"
+    if exit_code == 137:
+        return "SIGKILL_TERMINATION"
+    if exit_code == 143:
+        return "SIGTERM_TERMINATION"
     return "TOOL_ERROR"
+
 
 
 class DockerClient:
@@ -254,9 +267,11 @@ class DockerClient:
 
         # 2. Verify RepoDigest if expected
         is_repo_verified = False
+        repo_status = "UNVERIFIED"
         if exp_repo:
             if exp_repo in repo_digests:
                 is_repo_verified = True
+                repo_status = "VERIFIED"
             else:
                 raise DockerRepoDigestMismatchError(
                     f"Docker RepoDigest mismatch for '{target_image}':\n"
@@ -264,19 +279,20 @@ class DockerClient:
                     f"  Actual:   {repo_digests}"
                 )
         else:
+            # If no expected_repo_digest was specified, registry provenance was NOT verified
+            is_repo_verified = False
+            repo_status = "UNVERIFIED"
             if not repo_digests:
                 logger.warning(
-                    "[WARNING] Container image lacks verifiable remote RepoDigest; proceeding with local Image ID identity."
+                    "[WARNING] Container image lacks remote RepoDigest; proceeding with local Image ID identity."
                 )
-                is_repo_verified = False
-            else:
-                is_repo_verified = True
 
         return DockerIdentityInfo(
             image_id=actual_id,
             repo_digests=repo_digests,
             repo_tags=repo_tags,
             is_repo_digest_verified=is_repo_verified,
+            repo_digest_status=repo_status,
             created_at=created_at,
             size_bytes=size_bytes,
         )
@@ -436,6 +452,7 @@ class DockerClient:
         proc = None
         oom_killed = False
         exit_code = 1
+        container_state: dict = {}
 
         try:
             proc = subprocess.Popen(
@@ -469,6 +486,7 @@ class DockerClient:
             # Inspect container state for OOM before removal
             state = self._inspect_container_state(container_id)
             if state:
+                container_state = state
                 oom_killed = bool(state.get("OOMKilled", False))
                 # Use container state exit code if available
                 if "ExitCode" in state:
@@ -495,17 +513,31 @@ class DockerClient:
             duration_seconds=duration,
             container_name=container_id,
             log_file=log_path_str,
+            container_state=container_state,
         )
 
         if check_exit_code and exit_code != 0:
-            if oom_killed or (exit_code == 137 and not timed_out):
+            if oom_killed:
                 raise DockerOOMError(
                     f"Container '{container_id}' was killed by Out of Memory (OOM, exit code 137).\n"
+                    f"Affirmative Docker evidence: OOMKilled=True.\n"
                     f"Diagnostic: Increase Docker Desktop memory allocation (Settings -> Resources -> RAM >= 16 GB)."
                 )
             if timed_out:
                 raise DockerTimeoutError(
                     f"Stage '{stage_name}' container '{container_id}' timed out after {timeout_seconds:.1f} seconds."
+                )
+            if exit_code == 137:
+                raise DockerContainerError(
+                    f"Container '{container_id}' for stage '{stage_name}' terminated unexpectedly with exit code 137 (SIGKILL).\n"
+                    f"Docker inspection confirmed OOMKilled=False. Termination was likely initiated externally (e.g. host docker kill or system process manager).\n"
+                    f"Log file: {log_path_str or 'None'}"
+                )
+            if exit_code == 143:
+                raise DockerContainerError(
+                    f"Container '{container_id}' for stage '{stage_name}' terminated unexpectedly with exit code 143 (SIGTERM).\n"
+                    f"Termination was initiated externally, not by AutoSilix timeout.\n"
+                    f"Log file: {log_path_str or 'None'}"
                 )
             raise DockerContainerError(
                 f"Container '{container_id}' for stage '{stage_name}' failed with exit code {exit_code} ({classification}).\n"

@@ -130,6 +130,24 @@ def test_missing_repo_digest_records_unverified() -> None:
         info = client.verify_image_identity()
         assert info.image_id == SAMPLE_PINNED_IMAGE_ID
         assert info.is_repo_digest_verified is False
+        assert info.repo_digest_status == "UNVERIFIED"
+
+
+def test_repo_digest_present_without_expected_digest_remains_unverified() -> None:
+    """Remediation F-01: unverified registry provenance must not be reported as verified."""
+    client = DockerClient(
+        image="openroad/orfs:latest",
+        expected_image_id=SAMPLE_PINNED_IMAGE_ID,
+        expected_repo_digest=None,  # Caller did not provide expected pin
+    )
+    # Inspect returns non-empty RepoDigests from local cache
+    inspect_data = [{"Id": SAMPLE_PINNED_IMAGE_ID, "RepoDigests": [SAMPLE_REPO_DIGEST]}]
+    mock_res = MagicMock(returncode=0, stdout=json.dumps(inspect_data), stderr="")
+    with patch("subprocess.run", return_value=mock_res):
+        info = client.verify_image_identity()
+        assert info.image_id == SAMPLE_PINNED_IMAGE_ID
+        assert info.is_repo_digest_verified is False
+        assert info.repo_digest_status == "UNVERIFIED"
 
 
 def test_repo_digest_mismatch_raises_error() -> None:
@@ -171,11 +189,13 @@ def test_exit_code_classifications() -> None:
     assert classify_exit_code(126) == "COMMAND_INVOKE_ERROR"
     assert classify_exit_code(127) == "COMMAND_NOT_FOUND"
     assert classify_exit_code(137, oom_killed=True) == "OUT_OF_MEMORY"
-    assert classify_exit_code(137, oom_killed=False, timed_out=False) == "OUT_OF_MEMORY"
-    assert classify_exit_code(137, timed_out=True) == "TERMINATED_SIGTERM"
-    assert classify_exit_code(143) == "TERMINATED_SIGTERM"
+    assert classify_exit_code(137, oom_killed=False, timed_out=False) == "SIGKILL_TERMINATION"
+    assert classify_exit_code(137, timed_out=True) == "TIMEOUT"
+    assert classify_exit_code(143, timed_out=False) == "SIGTERM_TERMINATION"
+    assert classify_exit_code(143, timed_out=True) == "TIMEOUT"
     assert classify_exit_code(1) == "TOOL_ERROR"
     assert classify_exit_code(2) == "TOOL_ERROR"
+
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +226,7 @@ def test_container_run_success_mocked(workspace_dir: Path) -> None:
 
 
 def test_container_run_oom_137_classification(workspace_dir: Path) -> None:
+    """Remediation F-02: OOM requires affirmative evidence OOMKilled == True."""
     client = DockerClient(host_workspace_root=workspace_dir)
 
     mock_proc = MagicMock()
@@ -221,6 +242,68 @@ def test_container_run_oom_137_classification(workspace_dir: Path) -> None:
                         command=["make", "route"],
                         stage_name="route",
                     )
+
+
+def test_container_run_exit_137_without_oom_evidence_raises_container_error(workspace_dir: Path) -> None:
+    """Remediation F-02: unexplained exit 137 (OOMKilled=False) is treated as ambiguous termination."""
+    client = DockerClient(host_workspace_root=workspace_dir)
+
+    mock_proc = MagicMock()
+    mock_proc.returncode = 137
+    mock_proc.stdout.readline.side_effect = ["Starting floorplan...\n", ""]
+    mock_proc.wait.return_value = 137
+
+    with patch("subprocess.Popen", return_value=mock_proc):
+        with patch.object(client, "_inspect_container_state", return_value={"ExitCode": 137, "OOMKilled": False}):
+            with patch.object(client, "_remove_container"):
+                with pytest.raises(DockerContainerError, match="terminated unexpectedly with exit code 137 \\(SIGKILL\\)"):
+                    client.run_container(
+                        command=["make", "floorplan"],
+                        stage_name="floorplan",
+                    )
+
+
+def test_container_run_exit_143_external_term_raises_container_error(workspace_dir: Path) -> None:
+    """Remediation F-02: exit 143 without AutoSilix timeout is treated as external SIGTERM."""
+    client = DockerClient(host_workspace_root=workspace_dir)
+
+    mock_proc = MagicMock()
+    mock_proc.returncode = 143
+    mock_proc.stdout.readline.side_effect = ["Starting placement...\n", ""]
+    mock_proc.wait.return_value = 143
+
+    with patch("subprocess.Popen", return_value=mock_proc):
+        with patch.object(client, "_inspect_container_state", return_value={"ExitCode": 143, "OOMKilled": False}):
+            with patch.object(client, "_remove_container"):
+                with pytest.raises(DockerContainerError, match="terminated unexpectedly with exit code 143 \\(SIGTERM\\)"):
+                    client.run_container(
+                        command=["make", "place"],
+                        stage_name="place",
+                    )
+
+
+def test_container_run_preserves_container_state_and_exit_code(workspace_dir: Path) -> None:
+    """Remediation F-02: check_exit_code=False preserves original state evidence."""
+    client = DockerClient(host_workspace_root=workspace_dir)
+
+    mock_proc = MagicMock()
+    mock_proc.returncode = 137
+    mock_proc.stdout.readline.side_effect = ["Process killed\n", ""]
+    mock_proc.wait.return_value = 137
+
+    mock_state = {"ExitCode": 137, "OOMKilled": False, "Status": "exited", "Error": ""}
+    with patch("subprocess.Popen", return_value=mock_proc):
+        with patch.object(client, "_inspect_container_state", return_value=mock_state):
+            with patch.object(client, "_remove_container"):
+                result = client.run_container(
+                    command=["make", "place"],
+                    stage_name="place",
+                    check_exit_code=False,
+                )
+                assert result.exit_code == 137
+                assert result.classification == "SIGKILL_TERMINATION"
+                assert result.oom_killed is False
+                assert result.container_state == mock_state
 
 
 def test_container_run_tool_error(workspace_dir: Path) -> None:
