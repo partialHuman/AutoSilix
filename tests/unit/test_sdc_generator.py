@@ -14,6 +14,7 @@ from autosilix.config import (
     TimingConfig,
     VirtualClockConfig,
 )
+from autosilix.exceptions import ValidationError
 from autosilix.sdc import SDCGenerator
 
 
@@ -123,3 +124,93 @@ def test_sdc_disabled_proportional_io(
     assert "set clk_io_pct" not in sdc_text
     assert "set_input_delay 0.0 -clock vclk_core_clock $all_inputs_wo_clk" in sdc_text
     assert "set_output_delay 0.0 -clock vclk_core_clock [all_outputs]" in sdc_text
+
+
+def test_sdc_clock_latency_configured(
+    sample_timing_config: TimingConfig,
+    sample_design_config: DesignConfig,
+) -> None:
+    """Verify set_clock_latency is emitted for core and virtual clocks when clock_latency_ns is configured."""
+    sample_timing_config.clock_latency_ns = 0.290
+    gen = SDCGenerator(timing=sample_timing_config, design=sample_design_config)
+    sdc_text = gen.generate()
+
+    assert "# Clock Latency Definition" in sdc_text
+    assert "set_clock_latency 0.2900 [get_clocks core_clock]" in sdc_text
+    assert "set_clock_latency 0.2900 [get_clocks vclk_core_clock]" in sdc_text
+
+
+def test_sdc_clock_latency_omitted(
+    sample_timing_config: TimingConfig,
+    sample_design_config: DesignConfig,
+) -> None:
+    """Verify set_clock_latency is completely omitted when clock_latency_ns is None (default)."""
+    assert sample_timing_config.clock_latency_ns is None
+    gen = SDCGenerator(timing=sample_timing_config, design=sample_design_config)
+    sdc_text = gen.generate()
+
+    assert "set_clock_latency" not in sdc_text
+    assert "Clock Latency Definition" not in sdc_text
+
+
+def test_sdc_clock_latency_validation(sample_design_config: DesignConfig) -> None:
+    """Verify that negative clock_latency_ns raises ValidationError."""
+    with pytest.raises(ValidationError, match="clock_latency_ns must be non-negative"):
+        TimingConfig(
+            clock_name="core_clock",
+            clock_port="clk",
+            clock_period_ns=2.40,
+            clock_latency_ns=-0.290,
+        )
+
+
+def test_sdc_reference_m05_comparison(sample_design_config: DesignConfig) -> None:
+    """Verify generated SDC with 0.290 ns latency matches M0.5/M0.6 reference constraint parameters."""
+    cfg = TimingConfig(
+        clock_name="core_clock",
+        clock_port="clk",
+        clock_period_ns=2.40,
+        clock_uncertainty_ns=0.05,
+        clock_latency_ns=0.290,
+        proportional_io=ProportionalIOConfig(
+            enabled=True,
+            input_delay_pct=0.20,
+            output_delay_pct=0.20,
+        ),
+        virtual_clock=VirtualClockConfig(
+            enabled=True,
+            name="vclk_core_clock",
+        ),
+    )
+    gen = SDCGenerator(timing=cfg, design=sample_design_config)
+    sdc_text = gen.generate()
+
+    # Core clock and uncertainty
+    assert "create_clock [get_ports clk] -name core_clock -period 2.4000" in sdc_text
+    assert "set_clock_uncertainty 0.0500 [get_clocks core_clock]" in sdc_text
+
+    # Virtual clock
+    assert "create_clock -name vclk_core_clock -period 2.4000" in sdc_text
+
+    # Latencies matching M0.5 reference (0.290 ns)
+    assert "set_clock_latency 0.2900 [get_clocks core_clock]" in sdc_text
+    assert "set_clock_latency 0.2900 [get_clocks vclk_core_clock]" in sdc_text
+
+    # Proportional delays (2.40 * 0.20 = 0.4800)
+    assert "set clk_io_pct 0.2000" in sdc_text
+    assert "set_input_delay [expr 2.4000 * $clk_io_pct] -clock vclk_core_clock $all_inputs_wo_clk" in sdc_text
+    assert "set_output_delay [expr 2.4000 * $clk_io_pct] -clock vclk_core_clock [all_outputs]" in sdc_text
+
+
+def test_sdc_clock_latency_without_virtual_clock(
+    sample_timing_config: TimingConfig,
+    sample_design_config: DesignConfig,
+) -> None:
+    """Verify that when virtual clock is disabled, latency is only set on core clock."""
+    sample_timing_config.clock_latency_ns = 0.150
+    sample_timing_config.virtual_clock.enabled = False
+    gen = SDCGenerator(timing=sample_timing_config, design=sample_design_config)
+    sdc_text = gen.generate()
+
+    assert "set_clock_latency 0.1500 [get_clocks core_clock]" in sdc_text
+    assert "set_clock_latency 0.1500 [get_clocks vclk_core_clock]" not in sdc_text

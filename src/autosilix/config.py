@@ -60,6 +60,7 @@ class TimingConfig:
     clock_name: str = "core_clock"
     clock_port: str = "clk"
     clock_uncertainty_ns: float = 0.05
+    clock_latency_ns: float | None = None
     proportional_io: ProportionalIOConfig = field(default_factory=ProportionalIOConfig)
     virtual_clock: VirtualClockConfig = field(default_factory=VirtualClockConfig)
     custom_sdc_path: str | None = None
@@ -69,6 +70,8 @@ class TimingConfig:
             raise ValidationError(f"clock_period_ns must be positive, got {self.clock_period_ns}")
         if self.clock_uncertainty_ns < 0.0:
             raise ValidationError(f"clock_uncertainty_ns must be non-negative, got {self.clock_uncertainty_ns}")
+        if self.clock_latency_ns is not None and self.clock_latency_ns < 0.0:
+            raise ValidationError(f"clock_latency_ns must be non-negative, got {self.clock_latency_ns}")
         if self.virtual_clock.enabled and not self.virtual_clock.name:
             self.virtual_clock.name = f"vclk_{self.clock_name}"
 
@@ -176,6 +179,7 @@ class ConstraintsConfig:
     output_delay: float = 2.0
     time_unit: str = "ns"
     cap_unit: str = "pF"
+    clock_latency: float | None = None
 
 
 @dataclass
@@ -256,6 +260,7 @@ class AutoSilixConfig:
             clock_uncertainty=self.timing.clock_uncertainty_ns,
             input_delay=in_del,
             output_delay=out_del,
+            clock_latency=self.timing.clock_latency_ns,
         )
 
     @property
@@ -599,11 +604,15 @@ class ConfigManager:
             name=vclk_raw.get("name"),
         )
 
+        latency_val = t_raw.get("clock_latency_ns")
+        latency = float(latency_val) if latency_val is not None else None
+
         timing_cfg = TimingConfig(
             clock_name=t_raw.get("clock_name", "core_clock"),
             clock_port=t_raw.get("clock_port", "clk"),
             clock_period_ns=float(period),
             clock_uncertainty_ns=float(t_raw.get("clock_uncertainty_ns", 0.05)),
+            clock_latency_ns=latency,
             proportional_io=pio_cfg,
             virtual_clock=vclk_cfg,
             custom_sdc_path=cls._resolve_path(t_raw.get("custom_sdc_path"), base_dir) if t_raw.get("custom_sdc_path") else None,

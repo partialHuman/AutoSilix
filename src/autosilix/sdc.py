@@ -61,6 +61,17 @@ class SDCGenerator:
                 "",
             ])
 
+        # Clock Latency Definition (Finding F-02)
+        if self.timing.clock_latency_ns is not None:
+            lat = self.timing.clock_latency_ns
+            lines.extend([
+                "# Clock Latency Definition",
+                f"set_clock_latency {lat:.4f} [get_clocks {self.timing.clock_name}]",
+            ])
+            if self.timing.virtual_clock.enabled:
+                lines.append(f"set_clock_latency {lat:.4f} [get_clocks {vclk_name}]")
+            lines.append("")
+
         # Proportional I/O delays
         if self.timing.proportional_io.enabled:
             pct = self.timing.proportional_io.input_delay_pct
