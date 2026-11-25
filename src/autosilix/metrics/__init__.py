@@ -14,9 +14,14 @@ from autosilix.metrics.models import (
 )
 from autosilix.metrics.parsers import (
     BaseReportParser,
+    OpenSTAFinishParser,
+    OrfsSignoffJsonParser,
     OrfsSynthJsonParser,
+    PowerConsistencyResult,
+    TritonRouteLogParser,
     YosysLogParser,
     YosysStatParser,
+    evaluate_power_consistency,
 )
 
 __all__ = [
@@ -32,6 +37,12 @@ __all__ = [
     "OrfsSynthJsonParser",
     "YosysLogParser",
     "YosysStatParser",
+    # M1.4c signoff parsers
+    "OpenSTAFinishParser",
+    "OrfsSignoffJsonParser",
+    "PowerConsistencyResult",
+    "TritonRouteLogParser",
+    "evaluate_power_consistency",
     # Legacy backward-compatibility exports
     "MetricRecord",
     "MetricsExtractor",
