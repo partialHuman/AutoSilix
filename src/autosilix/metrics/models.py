@@ -552,7 +552,25 @@ class MetricValue:
         """
         metric_name = "fmax_effective_mhz"
 
-        # Check 1: Missing evidence -> UNAVAILABLE
+        # Check 1: Explicit timing analysis validity (takes precedence over missing inputs when marked INVALID)
+        if not timing_analysis_valid:
+            diag = "Timing analysis or timing constraints marked invalid."
+            return cls(
+                name=metric_name,
+                category=MetricCategory.TIMING,
+                value=None,
+                unit="MHz",
+                status=MeasurementStatus.INVALID,
+                stage=stage,
+                source_file=source_file,
+                source_file_sha256=source_file_sha256,
+                calculation_formula="1000.0 / (clock_period_ns - wns_ns)",
+                description="Calculated effective maximum clock frequency accounting for WNS",
+                notes=f"{notes} {diag}".strip() if notes else diag,
+                validation_status=f"FAILED: {diag}",
+            )
+
+        # Check 2: Missing evidence -> UNAVAILABLE
         missing = []
         if clock_period_ns is None:
             missing.append("clock_period_ns")
@@ -575,24 +593,6 @@ class MetricValue:
                 description="Calculated effective maximum clock frequency accounting for WNS",
                 notes=full_notes,
                 validation_status=f"UNAVAILABLE: {diag}",
-            )
-
-        # Check 2: Explicit timing analysis validity
-        if not timing_analysis_valid:
-            diag = "Timing analysis or timing constraints marked invalid."
-            return cls(
-                name=metric_name,
-                category=MetricCategory.TIMING,
-                value=None,
-                unit="MHz",
-                status=MeasurementStatus.INVALID,
-                stage=stage,
-                source_file=source_file,
-                source_file_sha256=source_file_sha256,
-                calculation_formula="1000.0 / (clock_period_ns - wns_ns)",
-                description="Calculated effective maximum clock frequency accounting for WNS",
-                notes=f"{notes} {diag}".strip() if notes else diag,
-                validation_status=f"FAILED: {diag}",
             )
 
         # Check 3: Clock, corner, and scope compatibility

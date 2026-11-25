@@ -201,32 +201,124 @@ def evaluate_power_consistency(
             reason=reason,
         )
 
-    # Check corner and analysis_scope compatibility when context is provided
-    resolved_corner: str | None = None
-    resolved_scope: str | None = None
-    if component_contexts:
-        corners = {component_contexts[k][0] for k in required if k in component_contexts}
-        scopes = {component_contexts[k][1] for k in required if k in component_contexts}
-        if len(corners) > 1 or len(scopes) > 1:
-            reason = (
-                f"Skipped additive power consistency check: mismatched context "
-                f"(corners={sorted(str(c) for c in corners)}, scopes={sorted(str(s) for s in scopes)})."
-            )
-            for m in present.values():
-                if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
-                    m.validation_status = f"SKIPPED: {reason}"
-            return PowerConsistencyResult(
-                status="SKIPPED",
-                delta_mw=None,
-                tolerance_mw=tolerance_mw,
-                expected_sum_mw=None,
-                reported_total_mw=None,
-                reason=reason,
-            )
-        if len(corners) == 1:
-            resolved_corner = next(iter(corners))
-        if len(scopes) == 1:
-            resolved_scope = next(iter(scopes))
+    # Check corner and analysis_scope compatibility (complete explicit context required for every component)
+    if component_contexts is None:
+        reason = (
+            "Skipped additive power consistency check: component_contexts is required "
+            "to verify matching corner and analysis_scope."
+        )
+        for m in present.values():
+            if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
+                m.validation_status = f"SKIPPED: {reason}"
+        return PowerConsistencyResult(
+            status="SKIPPED",
+            delta_mw=None,
+            tolerance_mw=tolerance_mw,
+            expected_sum_mw=None,
+            reported_total_mw=None,
+            reason=reason,
+        )
+
+    missing_ctx_keys = [k for k in required if k not in component_contexts]
+    if missing_ctx_keys:
+        reason = (
+            f"Skipped additive power consistency check: incomplete component_contexts "
+            f"(missing keys: {', '.join(missing_ctx_keys)})."
+        )
+        for m in present.values():
+            if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
+                m.validation_status = f"SKIPPED: {reason}"
+        return PowerConsistencyResult(
+            status="SKIPPED",
+            delta_mw=None,
+            tolerance_mw=tolerance_mw,
+            expected_sum_mw=None,
+            reported_total_mw=None,
+            reason=reason,
+        )
+
+    incomplete_ctx_values = [
+        k
+        for k in required
+        if not component_contexts[k][0]
+        or not str(component_contexts[k][0]).strip()
+        or not component_contexts[k][1]
+        or not str(component_contexts[k][1]).strip()
+    ]
+    if incomplete_ctx_values:
+        reason = (
+            f"Skipped additive power consistency check: empty or None corner/scope in "
+            f"component_contexts for {', '.join(incomplete_ctx_values)}."
+        )
+        for m in present.values():
+            if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
+                m.validation_status = f"SKIPPED: {reason}"
+        return PowerConsistencyResult(
+            status="SKIPPED",
+            delta_mw=None,
+            tolerance_mw=tolerance_mw,
+            expected_sum_mw=None,
+            reported_total_mw=None,
+            reason=reason,
+        )
+
+    corners = {str(component_contexts[k][0]).strip() for k in required}
+    scopes = {str(component_contexts[k][1]).strip() for k in required}
+    if len(corners) > 1 or len(scopes) > 1:
+        reason = (
+            f"Skipped additive power consistency check: mismatched context "
+            f"(corners={sorted(corners)}, scopes={sorted(scopes)})."
+        )
+        for m in present.values():
+            if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
+                m.validation_status = f"SKIPPED: {reason}"
+        return PowerConsistencyResult(
+            status="SKIPPED",
+            delta_mw=None,
+            tolerance_mw=tolerance_mw,
+            expected_sum_mw=None,
+            reported_total_mw=None,
+            reason=reason,
+        )
+
+    # Check source provenance (source_file and stage) consistency across all 4 components
+    source_files = {m.source_file for m in present.values() if m is not None}
+    stages = {m.stage for m in present.values() if m is not None}
+    if any(not s or not str(s).strip() for s in source_files) or len(source_files) > 1:
+        reason = (
+            f"Skipped additive power consistency check: missing or mismatched source_file "
+            f"provenance ({sorted(str(s) for s in source_files)})."
+        )
+        for m in present.values():
+            if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
+                m.validation_status = f"SKIPPED: {reason}"
+        return PowerConsistencyResult(
+            status="SKIPPED",
+            delta_mw=None,
+            tolerance_mw=tolerance_mw,
+            expected_sum_mw=None,
+            reported_total_mw=None,
+            reason=reason,
+        )
+
+    if any(not st or not str(st).strip() for st in stages) or len(stages) > 1:
+        reason = (
+            f"Skipped additive power consistency check: missing or mismatched stage "
+            f"provenance ({sorted(str(st) for st in stages)})."
+        )
+        for m in present.values():
+            if m is not None and m.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
+                m.validation_status = f"SKIPPED: {reason}"
+        return PowerConsistencyResult(
+            status="SKIPPED",
+            delta_mw=None,
+            tolerance_mw=tolerance_mw,
+            expected_sum_mw=None,
+            reported_total_mw=None,
+            reason=reason,
+        )
+    resolved_corner = next(iter(corners))
+    resolved_scope = next(iter(scopes))
 
     p_tot = float(present["total_power"].value)  # type: ignore[union-attr, arg-type]
     p_int = float(present["internal_power"].value)  # type: ignore[union-attr, arg-type]

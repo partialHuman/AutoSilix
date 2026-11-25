@@ -267,7 +267,7 @@ def test_synthetic_signoff_json_non_finite_booleans_and_bounds():
         assert mmap[invalid_name].value is None
 
     # Effective Fmax must be INVALID when WNS failed validation
-    assert mmap["fmax_effective_mhz"].status in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID)
+    assert mmap["fmax_effective_mhz"].status == MeasurementStatus.INVALID
 
 
 def test_synthetic_power_consistency_failure_and_partial_skip(tmp_path):
@@ -450,6 +450,10 @@ def test_synthetic_tritonroute_incomplete_and_malformed():
     assert inc_map["wire_length"].value is None
     assert "never reached" in (inc_map["wire_length"].notes or "")
     assert inc_map["via_count"].status == MeasurementStatus.UNAVAILABLE
+    assert inc_map["route_drc_violations"].status == MeasurementStatus.UNAVAILABLE
+    assert inc_map["antenna_violations"].status == MeasurementStatus.UNAVAILABLE
+    assert inc_map["post_route_design_area"].status == MeasurementStatus.UNAVAILABLE
+    assert inc_map["post_route_utilization"].status == MeasurementStatus.UNAVAILABLE
 
     bad_map = {m.name: m for m in parser.parse(SYNTHETIC_SIGNOFF_DIR / "malformed_5_2_route.log")}
     assert bad_map["wire_length"].status == MeasurementStatus.INVALID
@@ -530,3 +534,346 @@ def test_signoff_parsers_identity_determinism_and_manifest_serialization():
     assert roundtrip.metrics["fmax_effective_mhz"].status == MeasurementStatus.CALCULATED
     assert roundtrip.metrics["wire_length"].value == 7105
     assert roundtrip.metrics["total_power"].unit == "mW"
+
+
+# =============================================================================
+# 4. M1.4c Targeted Remediation Regression Tests (R1 - R4)
+# =============================================================================
+
+
+def test_regression_r1_invalid_timing_provenance_preserved(tmp_path):
+    """[R1 / F-01] Preserve INVALID for invalid timing inputs without masking as UNAVAILABLE."""
+    jp = OrfsSignoffJsonParser()
+    fp = OpenSTAFinishParser()
+
+    # 1. Signoff JSON: Valid clock_period + INVALID WNS -> fmax_effective_mhz is INVALID; fmax_reg2reg_mhz independent
+    invalid_wns_json = tmp_path / "invalid_wns_6_report.json"
+    invalid_wns_json.write_text(
+        json.dumps(
+            {
+                "finish__timing__setup__ws": float("nan"),
+                "finish__timing__setup__tns": -0.1,
+                "finish__timing__fmax__clock:core_clock": 3.5e8,
+                "finish__design__instance__area": 1000.0,
+            },
+            allow_nan=True,
+        ),
+        encoding="utf-8",
+    )
+    j_inv = {m.name: m for m in jp.parse(invalid_wns_json, clock_period_ns=2.80)}
+    assert j_inv["wns"].status == MeasurementStatus.INVALID
+    assert j_inv["fmax_effective_mhz"].status == MeasurementStatus.INVALID
+    assert j_inv["fmax_effective_mhz"].value is None
+    assert j_inv["fmax_reg2reg_mhz"].status == MeasurementStatus.TOOL_REPORTED
+    assert j_inv["fmax_reg2reg_mhz"].value == pytest.approx(350.0)
+
+    # 2. Signoff JSON: Valid clock_period + absent WNS -> UNAVAILABLE
+    absent_wns_json = tmp_path / "absent_wns_6_report.json"
+    absent_wns_json.write_text(
+        json.dumps(
+            {
+                "finish__timing__fmax__clock:core_clock": 3.5e8,
+                "finish__design__instance__area": 1000.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    j_abs = {m.name: m for m in jp.parse(absent_wns_json, clock_period_ns=2.80)}
+    assert j_abs["wns"].status == MeasurementStatus.UNAVAILABLE
+    assert j_abs["fmax_effective_mhz"].status == MeasurementStatus.UNAVAILABLE
+
+    # 3. Signoff JSON: INVALID clock_period (<= 0) + valid WNS -> INVALID
+    valid_wns_json = tmp_path / "valid_wns_6_report.json"
+    valid_wns_json.write_text(
+        json.dumps(
+            {
+                "finish__timing__setup__ws": -0.2,
+                "finish__timing__fmax__clock:core_clock": 3.5e8,
+            }
+        ),
+        encoding="utf-8",
+    )
+    j_bad_period = {m.name: m for m in jp.parse(valid_wns_json, clock_period_ns=-1.5)}
+    assert j_bad_period["fmax_effective_mhz"].status == MeasurementStatus.INVALID
+    assert j_bad_period["fmax_effective_mhz"].value is None
+
+    # 4. Signoff JSON: Both period and WNS absent -> UNAVAILABLE
+    j_both_abs = {m.name: m for m in jp.parse(absent_wns_json)}
+    assert j_both_abs["fmax_effective_mhz"].status == MeasurementStatus.UNAVAILABLE
+
+    # 5. OpenSTA finish report: Valid extracted period + INVALID WNS -> INVALID fmax_effective_mhz
+    rpt_inv_wns = tmp_path / "invalid_wns_6_finish.rpt"
+    rpt_inv_wns.write_text(
+        """==========================================================================
+finish report_clock_min_period
+--------------------------------------------------------------------------
+core_clock period_min = 2.50 fmax = 400.00
+==========================================================================
+finish report_worst_slack
+--------------------------------------------------------------------------
+worst slack max NaN
+""",
+        encoding="utf-8",
+    )
+    f_inv = {m.name: m for m in fp.parse(rpt_inv_wns, clock_period_ns=2.80)}
+    assert f_inv["wns"].status == MeasurementStatus.INVALID
+    assert f_inv["fmax_effective_mhz"].status == MeasurementStatus.INVALID
+    assert f_inv["fmax_reg2reg_mhz"].status == MeasurementStatus.TOOL_REPORTED
+    assert f_inv["fmax_reg2reg_mhz"].value == pytest.approx(400.0)
+
+    # 6. OpenSTA finish report: valid inputs with incompatible timing context -> INVALID
+    rpt_compat_check = tmp_path / "compat_check_6_finish.rpt"
+    rpt_compat_check.write_text(
+        """==========================================================================
+finish report_clock_min_period
+--------------------------------------------------------------------------
+core_clock period_min = 2.50 fmax = 400.00
+==========================================================================
+finish report_worst_slack
+--------------------------------------------------------------------------
+worst slack max -0.10
+""",
+        encoding="utf-8",
+    )
+    m_incompat = {
+        m.name: m
+        for m in fp.parse(
+            rpt_compat_check,
+            clock_period_ns=2.80,
+            corner="tt_025C_1v80",
+            wns_corner="ss_100C_1v60",
+        )
+    }["fmax_effective_mhz"]
+    assert m_incompat.status == MeasurementStatus.INVALID
+
+
+def test_regression_r2_tritonroute_completion_gating(tmp_path):
+    """[R2 / F-02] Gate all post-route metrics on explicit detail-routing completion."""
+    parser = TritonRouteLogParser()
+
+    # Case 1 & 3 & 6: Complete log with multiple iterations, final DRC=0, distinct antenna=3
+    complete_log = tmp_path / "complete_multi_5_2_route.log"
+    complete_log.write_text(
+        """OpenROAD v2.0
+[INFO DRT-0194] Start detail routing.
+[INFO DRT-0195] Start 0th optimization iteration.
+[INFO DRT-0199]   Number of violations = 50.
+Total wire length = 7500 um.
+Total number of vias = 2600.
+[INFO DRT-0195] Start 1st optimization iteration.
+[INFO DRT-0199]   Number of violations = 12.
+Total wire length = 7200 um.
+Total number of vias = 2400.
+[INFO DRT-0195] Start 2nd optimization iteration.
+[INFO DRT-0199]   Number of violations = 0.
+[INFO DRT-0198] Complete detail routing.
+Total wire length = 7100 um.
+Total number of vias = 2300.
+[INFO GRT-0012] Found 3 antenna violations.
+Design area 4200 um^2 72% utilization.
+""",
+        encoding="utf-8",
+    )
+    cm = {m.name: m for m in parser.parse(complete_log)}
+    assert cm["wire_length"].status == MeasurementStatus.TOOL_REPORTED
+    assert cm["wire_length"].value == 7100
+    assert cm["via_count"].status == MeasurementStatus.TOOL_REPORTED
+    assert cm["via_count"].value == 2300
+    assert cm["route_drc_violations"].status == MeasurementStatus.TOOL_REPORTED
+    assert cm["route_drc_violations"].value == 0
+    assert cm["antenna_violations"].status == MeasurementStatus.TOOL_REPORTED
+    assert cm["antenna_violations"].value == 3
+    assert cm["post_route_design_area"].status == MeasurementStatus.TOOL_REPORTED
+    assert cm["post_route_design_area"].value == pytest.approx(4200.0)
+    assert cm["post_route_utilization"].status == MeasurementStatus.TOOL_REPORTED
+    assert cm["post_route_utilization"].value == pytest.approx(72.0)
+
+    # Case 2 & 5: Incomplete / truncated log with intermediate metrics must NEVER emit TOOL_REPORTED
+    aborted_log = tmp_path / "aborted_5_2_route.log"
+    aborted_log.write_text(
+        """OpenROAD v2.0
+[INFO DRT-0194] Start detail routing.
+[INFO DRT-0195] Start 0th optimization iteration.
+[INFO DRT-0199]   Number of violations = 42.
+Total wire length = 8000 um.
+Total number of vias = 3000.
+[INFO GRT-0012] Found 5 antenna violations.
+Design area 4500 um^2 75% utilization.
+""",
+        encoding="utf-8",
+    )
+    am = {m.name: m for m in parser.parse(aborted_log)}
+    for name in (
+        "wire_length",
+        "via_count",
+        "route_drc_violations",
+        "antenna_violations",
+        "post_route_design_area",
+        "post_route_utilization",
+    ):
+        assert am[name].status == MeasurementStatus.UNAVAILABLE, f"{name} must be UNAVAILABLE on incomplete route"
+        assert am[name].value is None
+
+    # Case 4: Completion marker present, but DRT-0199 summary missing -> route_drc_violations UNAVAILABLE
+    no_drc_log = tmp_path / "no_drc_complete_5_2_route.log"
+    no_drc_log.write_text(
+        """OpenROAD v2.0
+[INFO DRT-0194] Start detail routing.
+[INFO DRT-0198] Complete detail routing.
+Total wire length = 7000 um.
+Total number of vias = 2200.
+""",
+        encoding="utf-8",
+    )
+    ndm = {m.name: m for m in parser.parse(no_drc_log)}
+    assert ndm["wire_length"].status == MeasurementStatus.TOOL_REPORTED
+    assert ndm["route_drc_violations"].status == MeasurementStatus.UNAVAILABLE
+
+
+def test_regression_r3_power_consistency_strict_context_and_provenance(tmp_path):
+    """[R3 / F-03] Enforce strict 4-component presence, matching source/stage, and non-empty corner/scope."""
+    full_ctx = {
+        "total_power": ("default", "signoff"),
+        "internal_power": ("default", "signoff"),
+        "switching_power": ("default", "signoff"),
+        "leakage_power": ("default", "signoff"),
+    }
+
+    def _mk(name: str, val: float | None, *, status=MeasurementStatus.TOOL_REPORTED, stage="finish", src="a.json", raw=None):
+        return MetricValue(
+            name=name,
+            category=MetricCategory.POWER,
+            value=val,
+            unit="mW",
+            status=status,
+            stage=stage,
+            source_file=src,
+            raw_value=raw,
+            raw_unit="mW" if raw is not None else None,
+            notes="Unavailable in test" if status == MeasurementStatus.UNAVAILABLE else None,
+        )
+
+    base = {
+        "total_power": _mk("total_power", 2.0),
+        "internal_power": _mk("internal_power", 1.0),
+        "switching_power": _mk("switching_power", 0.6),
+        "leakage_power": _mk("leakage_power", 0.4),
+    }
+
+    # 1 & 9: Complete compatible contexts & exact agreement -> PASSED
+    res_ok = evaluate_power_consistency(base, component_contexts=full_ctx)
+    assert res_ok.status == "PASSED"
+
+    # 2: component_contexts=None -> SKIPPED (no silent assumption of compatibility)
+    assert evaluate_power_consistency(base, component_contexts=None).status == "SKIPPED"
+
+    # 3: Missing key or None/empty corner/scope -> SKIPPED
+    partial_ctx = {k: v for k, v in full_ctx.items() if k != "leakage_power"}
+    assert evaluate_power_consistency(base, component_contexts=partial_ctx).status == "SKIPPED"
+    empty_corner_ctx = {**full_ctx, "leakage_power": (None, "signoff")}
+    assert evaluate_power_consistency(base, component_contexts=empty_corner_ctx).status == "SKIPPED"
+    empty_scope_ctx = {**full_ctx, "switching_power": ("default", "")}
+    assert evaluate_power_consistency(base, component_contexts=empty_scope_ctx).status == "SKIPPED"
+
+    # 4: Different source_file -> SKIPPED
+    diff_src = {**base, "leakage_power": _mk("leakage_power", 0.4, src="b.json")}
+    assert evaluate_power_consistency(diff_src, component_contexts=full_ctx).status == "SKIPPED"
+
+    # 5: Different stage -> SKIPPED
+    diff_stage = {**base, "internal_power": _mk("internal_power", 1.0, stage="route")}
+    assert evaluate_power_consistency(diff_stage, component_contexts=full_ctx).status == "SKIPPED"
+
+    # 6: Different corner -> SKIPPED
+    diff_corner = {**full_ctx, "leakage_power": ("ss_100C_1v60", "signoff")}
+    assert evaluate_power_consistency(base, component_contexts=diff_corner).status == "SKIPPED"
+
+    # 7: Different analysis scope -> SKIPPED
+    diff_scope = {**full_ctx, "total_power": ("default", "cts")}
+    assert evaluate_power_consistency(base, component_contexts=diff_scope).status == "SKIPPED"
+
+    # 8a: Missing/UNAVAILABLE one component -> SKIPPED without invalidating others
+    one_unavail = {
+        **base,
+        "leakage_power": _mk("leakage_power", None, status=MeasurementStatus.UNAVAILABLE),
+    }
+    assert evaluate_power_consistency(one_unavail, component_contexts=full_ctx).status == "SKIPPED"
+    assert one_unavail["total_power"].status == MeasurementStatus.TOOL_REPORTED
+
+    # 8b: All missing -> UNAVAILABLE
+    all_unavail = {k: _mk(k, None, status=MeasurementStatus.UNAVAILABLE) for k in base}
+    assert evaluate_power_consistency(all_unavail, component_contexts=full_ctx).status == "UNAVAILABLE"
+
+    # 10: Tolerance agreement within bound -> PASSED
+    tol_ok = {
+        "total_power": _mk("total_power", 2.0004, raw="2.0004"),
+        "internal_power": _mk("internal_power", 1.0, raw="1.0000"),
+        "switching_power": _mk("switching_power", 0.6, raw="0.6000"),
+        "leakage_power": _mk("leakage_power", 0.4, raw="0.4000"),
+    }
+    assert evaluate_power_consistency(tol_ok, component_contexts=full_ctx).status == "PASSED"
+
+    # 11: Beyond tolerance -> FAILED + OrfsSignoffJsonParser invalidates total_power
+    beyond_tol = {**base, "total_power": _mk("total_power", 2.5)}
+    assert evaluate_power_consistency(beyond_tol, component_contexts=full_ctx).status == "FAILED"
+
+    bad_power_json = tmp_path / "bad_power_6_report.json"
+    bad_power_json.write_text(
+        json.dumps(
+            {
+                "finish__power__total": 0.0025,
+                "finish__power__internal__total": 0.0010,
+                "finish__power__switching__total": 0.0006,
+                "finish__power__leakage__total": 0.0004,
+            }
+        ),
+        encoding="utf-8",
+    )
+    jp = OrfsSignoffJsonParser()
+    pmap = {m.name: m for m in jp.parse(bad_power_json)}
+    assert jp.last_power_consistency is not None
+    assert jp.last_power_consistency.status == "FAILED"
+    assert pmap["total_power"].status == MeasurementStatus.INVALID
+
+
+def test_regression_r4_signoff_json_corner_regex_preserves_underscores(tmp_path):
+    """[R4 / F-04] Preserve underscore-containing corner names while stopping before '__' delimiter."""
+    jp = OrfsSignoffJsonParser()
+
+    # Case 1 & 4: Full corner 'tt_025C_1v80' across multiple keys (never truncated to 'tt')
+    tt_json = tmp_path / "tt_corner_6_report.json"
+    tt_json.write_text(
+        json.dumps(
+            {
+                "finish__design_powergrid__voltage__worst__net:VDD__corner:tt_025C_1v80": 1.80,
+                "finish__design_powergrid__drop__worst__net:VDD__corner:tt_025C_1v80": 0.0002,
+                "finish__timing__setup__ws": -0.05,
+                "finish__timing__fmax__clock:core_clock": 3.5e8,
+            }
+        ),
+        encoding="utf-8",
+    )
+    tt_map = {m.name: m for m in jp.parse(tt_json, clock_period_ns=2.80)}
+    assert "tt_025C_1v80" in (tt_map["wns"].notes or "")
+    fmax_eff = tt_map["fmax_effective_mhz"]
+    assert fmax_eff.status == MeasurementStatus.CALCULATED
+    assert fmax_eff.calculation_inputs is not None
+    assert all(ci.corner == "tt_025C_1v80" for ci in fmax_eff.calculation_inputs)
+
+    # Case 2: Corner followed by another '__' field stops before '__extra_suffix'
+    suffix_json = tmp_path / "suffix_corner_6_report.json"
+    suffix_json.write_text(
+        json.dumps(
+            {
+                "finish__design_powergrid__voltage__worst__net:VDD__corner:ss_100C_1v60__extra_suffix": 1.59,
+                "finish__timing__setup__ws": -0.1,
+            }
+        ),
+        encoding="utf-8",
+    )
+    s_map = {m.name: m for m in jp.parse(suffix_json)}
+    assert "ss_100C_1v60" in (s_map["wns"].notes or "")
+    assert "extra_suffix" not in (s_map["wns"].notes or "")
+
+    # Case 3: Genuine M0.6 'default' corner still detected cleanly
+    g_map = {m.name: m for m in jp.parse(M06_GENUINE_DIR / "baseline_2p80_6_report.json")}
+    assert "default" in (g_map["wns"].notes or "")

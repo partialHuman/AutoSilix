@@ -807,6 +807,13 @@ class OpenSTAFinishParser(BaseReportParser):
 
         effective_target_clk = resolved_clock or "core_clock"
         effective_wns_clk = wns_clock_name or worst_path_clk or effective_target_clk
+        period_is_invalid = extracted_period_ns is not None and extracted_period_ns <= 0
+        eff_timing_valid = wns_valid and not period_is_invalid
+        eff_notes = (
+            f"Target clock period non-positive ({extracted_period_ns} ns)."
+            if period_is_invalid
+            else None
+        )
 
         fmax_eff = MetricValue.compute_effective_fmax(
             clock_period_ns=extracted_period_ns,
@@ -820,7 +827,8 @@ class OpenSTAFinishParser(BaseReportParser):
             stage=stage,
             source_file=source_file_str,
             source_file_sha256=sha256,
-            timing_analysis_valid=wns_valid,
+            timing_analysis_valid=eff_timing_valid,
+            notes=eff_notes,
         )
         out.append(
             replace(fmax_eff, parser_identity=self.PARSER_NAME, parser_version=self.PARSER_VERSION)

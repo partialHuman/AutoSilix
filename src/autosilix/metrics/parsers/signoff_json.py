@@ -29,7 +29,7 @@ from autosilix.metrics.parsers._common import (
 from autosilix.metrics.parsers.base import BaseReportParser
 
 _CLOCK_FMAX_KEY_RE = re.compile(r"^finish__timing__fmax__clock:(.+)$")
-_CORNER_KEY_RE = re.compile(r"__corner:([^_]+)")
+_CORNER_KEY_RE = re.compile(r"__corner:((?:[^_]|_(?!_))+)(?=__|$)")
 
 
 class OrfsSignoffJsonParser(BaseReportParser):
@@ -303,10 +303,15 @@ class OrfsSignoffJsonParser(BaseReportParser):
         """Determine corner context from caller override or JSON corner keys."""
         if override is not None and override.strip():
             return override.strip()
-        for k in data:
+        corners: list[str] = []
+        for k in sorted(data):
             m = _CORNER_KEY_RE.search(k)
-            if m:
-                return m.group(1)
+            if m and m.group(1) not in corners:
+                corners.append(m.group(1))
+        if len(corners) == 1:
+            return corners[0]
+        if len(corners) > 1:
+            return corners[0]
         return "default"
 
     def parse(
@@ -1046,20 +1051,22 @@ class OrfsSignoffJsonParser(BaseReportParser):
 
         wns_val: float | None = None
         wns_valid = timing_analysis_valid
+        extra_note = None
         if wns_metric is not None:
             if wns_metric.status == MeasurementStatus.INVALID:
                 wns_valid = False
+                extra_note = f"Input WNS failed validation: {wns_metric.notes}"
             elif wns_metric.value is not None:
                 wns_val = float(wns_metric.value)
 
         # If multiple clocks in report and caller provided clock_period_ns without disambiguating or clock missing
-        extra_note = None
         if len(detected_clocks) > 1 and (not clock_name or clock_name not in detected_clocks):
             wns_valid = False
-            extra_note = (
+            ambig_note = (
                 f"Ambiguous clock context: 6_report.json has clocks {detected_clocks}, "
                 f"target clock '{clock_name}' cannot be paired unambiguously with global WNS."
             )
+            extra_note = f"{extra_note} {ambig_note}".strip() if extra_note else ambig_note
 
         fmax_eff = MetricValue.compute_effective_fmax(
             clock_period_ns=valid_period_ns,

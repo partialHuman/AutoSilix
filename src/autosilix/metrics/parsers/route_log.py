@@ -16,7 +16,6 @@ from autosilix.metrics.parsers._common import build_invalid_metric, parse_finite
 from autosilix.metrics.parsers.base import BaseReportParser
 
 _RE_COMPLETE = re.compile(r"Complete detail routing\.")
-_RE_ITERATION = re.compile(r"\[INFO DRT-0195\]|Start\s+\d+(?:st|nd|rd|th)\s+optimization iteration")
 _RE_WIRE_LENGTH = re.compile(r"Total wire length\s*=\s*(\S+)\s*um\.?", re.MULTILINE)
 _RE_VIA_COUNT = re.compile(r"Total number of vias\s*=\s*(\S+?)\.?\s*$", re.MULTILINE)
 _RE_DRT_VIOLATIONS = re.compile(
@@ -96,20 +95,13 @@ class TritonRouteLogParser(BaseReportParser):
 
         metrics: list[MetricValue] = []
 
-        # Determine authoritative final routing section
+        # Determine authoritative final routing completion evidence
         m_comp = _RE_COMPLETE.search(content)
-        incomplete_iterations = False
-        if m_comp:
-            final_block = content[m_comp.end() :]
-        elif _RE_ITERATION.search(content):
-            # Iterative routing started but did not reach completion
-            incomplete_iterations = True
-            final_block = ""
-        else:
-            final_block = content
+        routing_completed = m_comp is not None
+        final_block = content[m_comp.end() :] if m_comp is not None else ""
 
         # 1. Routed Wire Length (um)
-        if incomplete_iterations:
+        if not routing_completed:
             metrics.append(
                 MetricValue.create_unavailable(
                     name="wire_length",
@@ -119,8 +111,8 @@ class TritonRouteLogParser(BaseReportParser):
                     source_file=source_file_str,
                     source_file_sha256=sha256,
                     reason=(
-                        "TritonRoute optimization iterations started but 'Complete detail routing.' was never reached; "
-                        "intermediate unconverged wirelength excluded."
+                        "TritonRoute detailed routing never reached completion marker "
+                        "'Complete detail routing.'; intermediate unconverged wirelength excluded."
                     ),
                     description="Final detailed-routed total wirelength",
                     parser_identity=self.PARSER_NAME,
@@ -190,7 +182,7 @@ class TritonRouteLogParser(BaseReportParser):
                     )
 
         # 2. Via Count
-        if incomplete_iterations:
+        if not routing_completed:
             metrics.append(
                 MetricValue.create_unavailable(
                     name="via_count",
@@ -267,8 +259,7 @@ class TritonRouteLogParser(BaseReportParser):
                     )
 
         # 3. Routing DRC Violations (from final iteration DRT-0199)
-        drt_matches = list(_RE_DRT_VIOLATIONS.finditer(content))
-        if not drt_matches:
+        if not routing_completed:
             metrics.append(
                 MetricValue.create_unavailable(
                     name="route_drc_violations",
@@ -277,59 +268,75 @@ class TritonRouteLogParser(BaseReportParser):
                     stage=stage,
                     source_file=source_file_str,
                     source_file_sha256=sha256,
-                    reason="Final TritonRoute [INFO DRT-0199] violation summary not found in log.",
-                    description="Detailed-routing DRC violation count from TritonRoute",
+                    reason="TritonRoute detailed routing did not complete; intermediate iteration DRC violations excluded.",
+                    description="Detailed-routing DRC violation count from TritonRoute final iteration",
                     parser_identity=self.PARSER_NAME,
                     parser_version=self.PARSER_VERSION,
                 )
             )
         else:
-            raw_drc = drt_matches[-1].group(1)
-            try:
-                drc_val = int(parse_finite_numeric(raw_drc, int))
-                if drc_val < 0:
-                    raise ValueError(f"DRC violation count cannot be negative: {drc_val}")
+            drt_matches = list(_RE_DRT_VIOLATIONS.finditer(content))
+            if not drt_matches:
                 metrics.append(
-                    MetricValue(
-                        name="route_drc_violations",
-                        category=MetricCategory.DRC,
-                        value=drc_val,
-                        unit="count",
-                        status=MeasurementStatus.TOOL_REPORTED,
-                        stage=stage,
-                        source_file=source_file_str,
-                        source_file_sha256=sha256,
-                        source_key="[INFO DRT-0199] Number of violations (final iteration)",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_drc,
-                        raw_unit="count",
-                        description="Detailed-routing DRC violation count from TritonRoute final iteration",
-                        notes=f"Router-internal DRC only (excludes external KLayout/Magic signoff DRC). {context_note}",
-                    )
-                )
-            except (ValueError, TypeError, OverflowError) as e:
-                metrics.append(
-                    build_invalid_metric(
+                    MetricValue.create_unavailable(
                         name="route_drc_violations",
                         category=MetricCategory.DRC,
                         unit="count",
                         stage=stage,
                         source_file=source_file_str,
                         source_file_sha256=sha256,
-                        source_key="[INFO DRT-0199] Number of violations",
+                        reason="Final TritonRoute [INFO DRT-0199] violation summary not found in log.",
+                        description="Detailed-routing DRC violation count from TritonRoute",
                         parser_identity=self.PARSER_NAME,
                         parser_version=self.PARSER_VERSION,
-                        raw_value=raw_drc,
-                        raw_unit="count",
-                        description="Detailed-routing DRC violation count",
-                        reason=f"Invalid routing DRC violation count {raw_drc!r}: {e}",
                     )
                 )
+            else:
+                raw_drc = drt_matches[-1].group(1)
+                try:
+                    drc_val = int(parse_finite_numeric(raw_drc, int))
+                    if drc_val < 0:
+                        raise ValueError(f"DRC violation count cannot be negative: {drc_val}")
+                    metrics.append(
+                        MetricValue(
+                            name="route_drc_violations",
+                            category=MetricCategory.DRC,
+                            value=drc_val,
+                            unit="count",
+                            status=MeasurementStatus.TOOL_REPORTED,
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="[INFO DRT-0199] Number of violations (final iteration)",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_drc,
+                            raw_unit="count",
+                            description="Detailed-routing DRC violation count from TritonRoute final iteration",
+                            notes=f"Router-internal DRC only (excludes external KLayout/Magic signoff DRC). {context_note}",
+                        )
+                    )
+                except (ValueError, TypeError, OverflowError) as e:
+                    metrics.append(
+                        build_invalid_metric(
+                            name="route_drc_violations",
+                            category=MetricCategory.DRC,
+                            unit="count",
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="[INFO DRT-0199] Number of violations",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_drc,
+                            raw_unit="count",
+                            description="Detailed-routing DRC violation count",
+                            reason=f"Invalid routing DRC violation count {raw_drc!r}: {e}",
+                        )
+                    )
 
         # 4. Antenna Violations (GRT-0012)
-        ant_matches = list(_RE_ANTENNA_VIOLATIONS.finditer(content))
-        if not ant_matches:
+        if not routing_completed:
             metrics.append(
                 MetricValue.create_unavailable(
                     name="antenna_violations",
@@ -338,148 +345,195 @@ class TritonRouteLogParser(BaseReportParser):
                     stage=stage,
                     source_file=source_file_str,
                     source_file_sha256=sha256,
-                    reason="Antenna violation check [INFO GRT-0012] not found in route log.",
-                    description="Post-route antenna violation count",
+                    reason="TritonRoute detailed routing did not complete; final antenna violation count unavailable.",
+                    description="Post-route net antenna violation count",
                     parser_identity=self.PARSER_NAME,
                     parser_version=self.PARSER_VERSION,
                 )
             )
         else:
-            raw_ant = ant_matches[-1].group(1)
-            try:
-                ant_val = int(parse_finite_numeric(raw_ant, int))
-                if ant_val < 0:
-                    raise ValueError(f"Antenna violation count cannot be negative: {ant_val}")
+            ant_matches = list(_RE_ANTENNA_VIOLATIONS.finditer(final_block))
+            if not ant_matches:
                 metrics.append(
-                    MetricValue(
-                        name="antenna_violations",
-                        category=MetricCategory.DRC,
-                        value=ant_val,
-                        unit="count",
-                        status=MeasurementStatus.TOOL_REPORTED,
-                        stage=stage,
-                        source_file=source_file_str,
-                        source_file_sha256=sha256,
-                        source_key="[INFO GRT-0012] antenna violations",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_ant,
-                        raw_unit="count",
-                        description="Post-route net antenna violation count",
-                        notes=context_note,
-                    )
-                )
-            except (ValueError, TypeError, OverflowError) as e:
-                metrics.append(
-                    build_invalid_metric(
+                    MetricValue.create_unavailable(
                         name="antenna_violations",
                         category=MetricCategory.DRC,
                         unit="count",
                         stage=stage,
                         source_file=source_file_str,
                         source_file_sha256=sha256,
-                        source_key="[INFO GRT-0012] antenna violations",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_ant,
-                        raw_unit="count",
+                        reason="Antenna violation check [INFO GRT-0012] not found in route log.",
                         description="Post-route antenna violation count",
-                        reason=f"Invalid antenna violation count {raw_ant!r}: {e}",
+                        parser_identity=self.PARSER_NAME,
+                        parser_version=self.PARSER_VERSION,
                     )
                 )
+            else:
+                raw_ant = ant_matches[-1].group(1)
+                try:
+                    ant_val = int(parse_finite_numeric(raw_ant, int))
+                    if ant_val < 0:
+                        raise ValueError(f"Antenna violation count cannot be negative: {ant_val}")
+                    metrics.append(
+                        MetricValue(
+                            name="antenna_violations",
+                            category=MetricCategory.DRC,
+                            value=ant_val,
+                            unit="count",
+                            status=MeasurementStatus.TOOL_REPORTED,
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="[INFO GRT-0012] antenna violations",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_ant,
+                            raw_unit="count",
+                            description="Post-route net antenna violation count",
+                            notes=context_note,
+                        )
+                    )
+                except (ValueError, TypeError, OverflowError) as e:
+                    metrics.append(
+                        build_invalid_metric(
+                            name="antenna_violations",
+                            category=MetricCategory.DRC,
+                            unit="count",
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="[INFO GRT-0012] antenna violations",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_ant,
+                            raw_unit="count",
+                            description="Post-route antenna violation count",
+                            reason=f"Invalid antenna violation count {raw_ant!r}: {e}",
+                        )
+                    )
 
         # 5. Post-route stdout area & utilization (explicitly distinguished from 6_report.json / synthesis)
-        m_area = _RE_DESIGN_AREA.search(content)
-        if m_area:
-            raw_area_tok, raw_util_tok = m_area.group(1), m_area.group(2)
-            try:
-                area_val = float(parse_finite_numeric(raw_area_tok, float))
-                if area_val < 0.0:
-                    raise ValueError(f"Post-route area cannot be negative: {area_val}")
-                metrics.append(
-                    MetricValue(
-                        name="post_route_design_area",
-                        category=MetricCategory.AREA,
-                        value=area_val,
-                        unit="um^2",
-                        status=MeasurementStatus.TOOL_REPORTED,
-                        stage=stage,
-                        source_file=source_file_str,
-                        source_file_sha256=sha256,
-                        source_key="Design area (TritonRoute stdout summary)",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_area_tok,
-                        raw_unit="um^2",
-                        description="Rounded post-route design cell area reported by TritonRoute stdout",
-                        notes=(
-                            "Post-route rounded stdout value distinct from synthesis yosys_chip_area "
-                            f"and authoritative signoff stdcell_area in 6_report.json. {context_note}"
-                        ),
-                    )
+        if not routing_completed:
+            metrics.append(
+                MetricValue.create_unavailable(
+                    name="post_route_design_area",
+                    category=MetricCategory.AREA,
+                    unit="um^2",
+                    stage=stage,
+                    source_file=source_file_str,
+                    source_file_sha256=sha256,
+                    reason="TritonRoute detailed routing did not complete; post-route area unavailable.",
+                    description="Post-route design cell area",
+                    parser_identity=self.PARSER_NAME,
+                    parser_version=self.PARSER_VERSION,
                 )
-            except (ValueError, TypeError, OverflowError) as e:
-                metrics.append(
-                    build_invalid_metric(
-                        name="post_route_design_area",
-                        category=MetricCategory.AREA,
-                        unit="um^2",
-                        stage=stage,
-                        source_file=source_file_str,
-                        source_file_sha256=sha256,
-                        source_key="Design area",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_area_tok,
-                        raw_unit="um^2",
-                        description="Post-route design cell area",
-                        reason=f"Invalid post-route area {raw_area_tok!r}: {e}",
-                    )
+            )
+            metrics.append(
+                MetricValue.create_unavailable(
+                    name="post_route_utilization",
+                    category=MetricCategory.PHYSICAL,
+                    unit="%",
+                    stage=stage,
+                    source_file=source_file_str,
+                    source_file_sha256=sha256,
+                    reason="TritonRoute detailed routing did not complete; post-route utilization unavailable.",
+                    description="Post-route core utilization",
+                    parser_identity=self.PARSER_NAME,
+                    parser_version=self.PARSER_VERSION,
                 )
+            )
+        else:
+            m_area = _RE_DESIGN_AREA.search(final_block)
+            if m_area:
+                raw_area_tok, raw_util_tok = m_area.group(1), m_area.group(2)
+                try:
+                    area_val = float(parse_finite_numeric(raw_area_tok, float))
+                    if area_val < 0.0:
+                        raise ValueError(f"Post-route area cannot be negative: {area_val}")
+                    metrics.append(
+                        MetricValue(
+                            name="post_route_design_area",
+                            category=MetricCategory.AREA,
+                            value=area_val,
+                            unit="um^2",
+                            status=MeasurementStatus.TOOL_REPORTED,
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="Design area (TritonRoute stdout summary)",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_area_tok,
+                            raw_unit="um^2",
+                            description="Rounded post-route design cell area reported by TritonRoute stdout",
+                            notes=(
+                                "Post-route rounded stdout value distinct from synthesis yosys_chip_area "
+                                f"and authoritative signoff stdcell_area in 6_report.json. {context_note}"
+                            ),
+                        )
+                    )
+                except (ValueError, TypeError, OverflowError) as e:
+                    metrics.append(
+                        build_invalid_metric(
+                            name="post_route_design_area",
+                            category=MetricCategory.AREA,
+                            unit="um^2",
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="Design area",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_area_tok,
+                            raw_unit="um^2",
+                            description="Post-route design cell area",
+                            reason=f"Invalid post-route area {raw_area_tok!r}: {e}",
+                        )
+                    )
 
-            try:
-                util_val = float(parse_finite_numeric(raw_util_tok, float))
-                if util_val < 0.0 or util_val > 100.0:
-                    raise ValueError(f"Post-route utilization {util_val}% outside [0, 100]%")
-                metrics.append(
-                    MetricValue(
-                        name="post_route_utilization",
-                        category=MetricCategory.PHYSICAL,
-                        value=util_val,
-                        unit="%",
-                        status=MeasurementStatus.TOOL_REPORTED,
-                        stage=stage,
-                        source_file=source_file_str,
-                        source_file_sha256=sha256,
-                        source_key="utilization (TritonRoute stdout summary)",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_util_tok,
-                        raw_unit="%",
-                        description="Rounded post-route core utilization reported by TritonRoute stdout",
-                        notes=(
-                            "Post-route rounded stdout value distinct from high-precision core_utilization "
-                            f"in 6_report.json. {context_note}"
-                        ),
+                try:
+                    util_val = float(parse_finite_numeric(raw_util_tok, float))
+                    if util_val < 0.0 or util_val > 100.0:
+                        raise ValueError(f"Post-route utilization {util_val}% outside [0, 100]%")
+                    metrics.append(
+                        MetricValue(
+                            name="post_route_utilization",
+                            category=MetricCategory.PHYSICAL,
+                            value=util_val,
+                            unit="%",
+                            status=MeasurementStatus.TOOL_REPORTED,
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="utilization (TritonRoute stdout summary)",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_util_tok,
+                            raw_unit="%",
+                            description="Rounded post-route core utilization reported by TritonRoute stdout",
+                            notes=(
+                                "Post-route rounded stdout value distinct from high-precision core_utilization "
+                                f"in 6_report.json. {context_note}"
+                            ),
+                        )
                     )
-                )
-            except (ValueError, TypeError, OverflowError) as e:
-                metrics.append(
-                    build_invalid_metric(
-                        name="post_route_utilization",
-                        category=MetricCategory.PHYSICAL,
-                        unit="%",
-                        stage=stage,
-                        source_file=source_file_str,
-                        source_file_sha256=sha256,
-                        source_key="utilization",
-                        parser_identity=self.PARSER_NAME,
-                        parser_version=self.PARSER_VERSION,
-                        raw_value=raw_util_tok,
-                        raw_unit="%",
-                        description="Post-route utilization",
-                        reason=f"Invalid post-route utilization {raw_util_tok!r}: {e}",
+                except (ValueError, TypeError, OverflowError) as e:
+                    metrics.append(
+                        build_invalid_metric(
+                            name="post_route_utilization",
+                            category=MetricCategory.PHYSICAL,
+                            unit="%",
+                            stage=stage,
+                            source_file=source_file_str,
+                            source_file_sha256=sha256,
+                            source_key="utilization",
+                            parser_identity=self.PARSER_NAME,
+                            parser_version=self.PARSER_VERSION,
+                            raw_value=raw_util_tok,
+                            raw_unit="%",
+                            description="Post-route utilization",
+                            reason=f"Invalid post-route utilization {raw_util_tok!r}: {e}",
+                        )
                     )
-                )
 
         return metrics
