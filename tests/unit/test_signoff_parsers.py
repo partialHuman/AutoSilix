@@ -729,6 +729,61 @@ Total number of vias = 2200.
     assert ndm["wire_length"].status == MeasurementStatus.TOOL_REPORTED
     assert ndm["route_drc_violations"].status == MeasurementStatus.UNAVAILABLE
 
+    # Case 7: Exact aborted-log example from final verification (completion phrase in [ERROR DRT-9999])
+    misleading_err_log = tmp_path / "misleading_error_5_2_route.log"
+    misleading_err_log.write_text(
+        """OpenROAD v2.0
+[INFO DRT-0194] Start detail routing.
+[INFO DRT-0195] Start 0th optimization iteration.
+[INFO DRT-0199]   Number of violations = 88.
+Total wire length = 7500 um.
+Total number of vias = 2600.
+[ERROR DRT-9999] Aborted before Complete detail routing.
+""",
+        encoding="utf-8",
+    )
+    mem = {m.name: m for m in parser.parse(misleading_err_log)}
+    for name in (
+        "wire_length",
+        "via_count",
+        "route_drc_violations",
+        "antenna_violations",
+        "post_route_design_area",
+        "post_route_utilization",
+    ):
+        assert mem[name].status == MeasurementStatus.UNAVAILABLE, f"{name} must reject error-embedded completion phrase"
+        assert mem[name].value is None
+
+    # Case 8: Completion phrase embedded in warning and non-completion diagnostic lines
+    for tag, line in (
+        ("warning", "[WARNING DRT-0198] Did not reach Complete detail routing."),
+        ("diagnostic", "[INFO DRT-0150] Diagnostic note: stopped prior to Complete detail routing."),
+    ):
+        emb_log = tmp_path / f"embedded_{tag}_5_2_route.log"
+        emb_log.write_text(
+            f"""OpenROAD v2.0
+[INFO DRT-0194] Start detail routing.
+[INFO DRT-0199]   Number of violations = 17.
+Total wire length = 7123 um.
+Total number of vias = 2401.
+[INFO GRT-0012] Found 2 antenna violations.
+Design area 4100 um^2 70% utilization.
+{line}
+""",
+            encoding="utf-8",
+        )
+        em = {m.name: m for m in parser.parse(emb_log)}
+        for name in (
+            "wire_length",
+            "via_count",
+            "route_drc_violations",
+            "antenna_violations",
+            "post_route_design_area",
+            "post_route_utilization",
+        ):
+            assert em[name].status == MeasurementStatus.UNAVAILABLE, f"{name} must be UNAVAILABLE for {tag} line"
+            assert em[name].value is None
+
 
 def test_regression_r3_power_consistency_strict_context_and_provenance(tmp_path):
     """[R3 / F-03] Enforce strict 4-component presence, matching source/stage, and non-empty corner/scope."""

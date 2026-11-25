@@ -15,7 +15,10 @@ from autosilix.metrics.models import MeasurementStatus, MetricCategory, MetricVa
 from autosilix.metrics.parsers._common import build_invalid_metric, parse_finite_numeric
 from autosilix.metrics.parsers.base import BaseReportParser
 
-_RE_COMPLETE = re.compile(r"Complete detail routing\.")
+_RE_COMPLETE = re.compile(
+    r"^\s*\[INFO DRT-0198\]\s+Complete detail routing\.\s*$",
+    re.MULTILINE,
+)
 _RE_WIRE_LENGTH = re.compile(r"Total wire length\s*=\s*(\S+)\s*um\.?", re.MULTILINE)
 _RE_VIA_COUNT = re.compile(r"Total number of vias\s*=\s*(\S+?)\.?\s*$", re.MULTILINE)
 _RE_DRT_VIOLATIONS = re.compile(
