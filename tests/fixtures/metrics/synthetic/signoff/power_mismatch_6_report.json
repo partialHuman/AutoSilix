@@ -1,0 +1,11 @@
+{
+  "finish__timing__setup__ws": 0.05,
+  "finish__timing__setup__tns": 0.0,
+  "finish__timing__fmax__clock:core_clock": 3.5e8,
+  "finish__power__internal__total": 0.001,
+  "finish__power__switching__total": 0.001,
+  "finish__power__leakage__total": 0.0,
+  "finish__power__total": 0.010,
+  "finish__design__instance__count__stdcell": 100,
+  "finish__design__instance__area__stdcell": 1000.0
+}

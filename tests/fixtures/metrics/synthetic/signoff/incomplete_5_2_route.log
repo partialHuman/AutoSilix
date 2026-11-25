@@ -1,0 +1,11 @@
+OpenROAD unknown
+[INFO DRT-0150] Reading design.
+[INFO DRT-0194] Start detail routing.
+[INFO DRT-0195] Start 0th optimization iteration.
+[INFO DRT-0199]   Number of violations = 149.
+Total wire length = 7162 um.
+Total number of vias = 2410.
+[INFO DRT-0195] Start 1st optimization iteration.
+[INFO DRT-0199]   Number of violations = 95.
+Total wire length = 7167 um.
+Total number of vias = 2386.

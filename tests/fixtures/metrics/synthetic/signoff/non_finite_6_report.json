@@ -1,0 +1,13 @@
+{
+  "finish__timing__setup__ws": Infinity,
+  "finish__timing__setup__tns": NaN,
+  "finish__timing__drv__setup_violation_count": true,
+  "finish__timing__fmax__clock:core_clock": -500.0,
+  "finish__power__internal__total": -0.001,
+  "finish__power__switching__total": true,
+  "finish__power__leakage__total": NaN,
+  "finish__power__total": Infinity,
+  "finish__design__instance__utilization": 1.5,
+  "finish__design__instance__utilization__stdcell": -0.2,
+  "finish__design__instance__count__stdcell": false
+}
