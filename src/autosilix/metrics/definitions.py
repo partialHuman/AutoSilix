@@ -14,7 +14,12 @@ from types import MappingProxyType
 
 from autosilix.adapters.orfs import STAGE_TO_ORFS_TARGET
 from autosilix.exceptions import ValidationError
-from autosilix.metrics.models import MetricCategory, MetricValue, validate_sha256_hash
+from autosilix.metrics.models import (
+    MeasurementStatus,
+    MetricCategory,
+    MetricValue,
+    validate_sha256_hash,
+)
 
 _DYNAMIC_REG2REG_PREFIX = "fmax_reg2reg_mhz:"
 _TRAILING_HEX_64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -488,7 +493,13 @@ def select_authoritative_observation(
     artifact_stage: CanonicalStage,
     strict_definitions: bool = False,
 ) -> AuthoritySelectionResult:
-    """Select winning observation at `artifact_stage` obeying Section 5.2 Cases A, B & conflicts."""
+    """Select winning observation at `artifact_stage` obeying Section 5.2 Cases A, B & conflicts.
+
+    Excludes MeasurementStatus.UNAVAILABLE observations before partitioning into listed/unlisted
+    candidates so unavailable high-authority entries never suppress available lower-authority
+    observations, while retaining MeasurementStatus.INVALID as an authoritative candidate (Rule 4)
+    and handling all-UNAVAILABLE inputs without silently converting UNAVAILABLE to INVALID.
+    """
     if not observations:
         return AuthoritySelectionResult(
             winning_observation=None,
@@ -505,12 +516,41 @@ def select_authoritative_observation(
         requested_stage=requested_stage,
         artifact_stage=artifact_stage,
     )
-    listed_set = set(listed_roles)
-    listed_obs = [obs for obs in observations if obs.report_role in listed_set]
-    unlisted_obs = [obs for obs in observations if obs.report_role not in listed_set]
+    unavailable_obs = [obs for obs in observations if obs.metric.status == MeasurementStatus.UNAVAILABLE]
+    candidates = [obs for obs in observations if obs.metric.status != MeasurementStatus.UNAVAILABLE]
 
     diagnostics: list[StageDiagnostic] = []
-    alternates: list[tuple[MetricObservation, str]] = []
+    alternates: list[tuple[MetricObservation, str]] = [
+        (obs, "unavailable_candidate_excluded") for obs in unavailable_obs
+    ]
+
+    if not candidates:
+        diagnostics.append(
+            StageDiagnostic(
+                code="SEL-ALL-UNAVAILABLE-01",
+                layer="selection",
+                severity="INFO",
+                disposition="SKIPPED",
+                message=(
+                    f"All {len(unavailable_obs)} candidate observation(s) for '{definition.name}' "
+                    "have status UNAVAILABLE; metric remains UNAVAILABLE."
+                ),
+                metric_name=definition.name,
+            )
+        )
+        return AuthoritySelectionResult(
+            winning_observation=None,
+            listed_roles_used=listed_roles,
+            authority_source_stage=auth_stage,
+            alternate_observations=tuple(alternates),
+            conflict_observations=(),
+            selection_mode="all_unavailable",
+            diagnostics=tuple(diagnostics),
+        )
+
+    listed_set = set(listed_roles)
+    listed_obs = [obs for obs in candidates if obs.report_role in listed_set]
+    unlisted_obs = [obs for obs in candidates if obs.report_role not in listed_set]
 
     if listed_obs:
         role_rank = {role: idx for idx, role in enumerate(listed_roles)}
@@ -602,7 +642,7 @@ def select_authoritative_observation(
             winning_observation=None,
             listed_roles_used=listed_roles,
             authority_source_stage=auth_stage,
-            alternate_observations=(),
+            alternate_observations=tuple(alternates),
             conflict_observations=tuple(unlisted_obs),
             selection_mode="unlisted_strict_rejected",
             diagnostics=tuple(diagnostics),
@@ -627,7 +667,7 @@ def select_authoritative_observation(
             winning_observation=None,
             listed_roles_used=listed_roles,
             authority_source_stage=auth_stage,
-            alternate_observations=(),
+            alternate_observations=tuple(alternates),
             conflict_observations=tuple(unlisted_obs),
             selection_mode="unlisted_multi_role_conflict",
             diagnostics=tuple(diagnostics),
@@ -651,7 +691,7 @@ def select_authoritative_observation(
                 winning_observation=None,
                 listed_roles_used=listed_roles,
                 authority_source_stage=auth_stage,
-                alternate_observations=(),
+                alternate_observations=tuple(alternates),
                 conflict_observations=tuple(unlisted_obs),
                 selection_mode="unlisted_conflict",
                 diagnostics=tuple(diagnostics),

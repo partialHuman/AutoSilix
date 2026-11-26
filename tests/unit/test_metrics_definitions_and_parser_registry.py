@@ -100,6 +100,16 @@ def _make_obs(
             notes="synthetic invalid",
             validation_status="FAILED: synthetic invalid",
         )
+    elif status == MeasurementStatus.UNAVAILABLE:
+        mv = MetricValue.create_unavailable(
+            name=metric_name,
+            category=category,
+            unit=unit,
+            stage=stage.value,
+            source_file=source_file,
+            source_file_sha256=_SAMPLE_SHA,
+            reason="synthetic unavailable candidate",
+        )
     else:
         mv = MetricValue(
             name=metric_name,
@@ -453,6 +463,85 @@ def test_unlisted_roles_and_authoritative_conflicts() -> None:
     )
     assert res_multi.winning_observation is None
     assert any(d.code == "SEL-NO-STAGE-AUTH-01" for d in res_multi.diagnostics)
+
+
+def test_unavailable_candidates_excluded_from_authority_selection() -> None:
+    """CP1 F-01: Exclude UNAVAILABLE candidates before authority ranking without rewriting attribution or converting to INVALID."""
+    catalog = MetricDefinitionRegistry()
+    wns_def = catalog.get("wns")
+    assert wns_def is not None
+
+    # 1. FINISH: UNAVAILABLE SIGNOFF_JSON must NOT suppress AVAILABLE FINISH_STA_RPT
+    unavail_json = _make_obs("wns", ReportRole.SIGNOFF_JSON, None, status=MeasurementStatus.UNAVAILABLE)
+    avail_rpt = _make_obs("wns", ReportRole.FINISH_STA_RPT, -0.09)
+    res_finish = select_authoritative_observation(
+        wns_def,
+        (unavail_json, avail_rpt),
+        requested_stage=CanonicalStage.FINISH,
+        artifact_stage=CanonicalStage.FINISH,
+    )
+    assert res_finish.winning_observation is avail_rpt
+    assert res_finish.selection_mode == "authoritative"
+    assert res_finish.authority_source_stage == CanonicalStage.FINISH
+    assert res_finish.winning_observation.canonical_stage == CanonicalStage.FINISH
+    assert res_finish.alternate_observations == ((unavail_json, "unavailable_candidate_excluded"),)
+    assert res_finish.conflict_observations == ()
+
+    # 2. STA: UNAVAILABLE FINISH_STA_RPT must NOT suppress AVAILABLE SIGNOFF_JSON (canonical_stage remains FINISH)
+    unavail_rpt = _make_obs("wns", ReportRole.FINISH_STA_RPT, None, status=MeasurementStatus.UNAVAILABLE)
+    avail_json = _make_obs("wns", ReportRole.SIGNOFF_JSON, -0.0877, stage=CanonicalStage.FINISH)
+    res_sta = select_authoritative_observation(
+        wns_def,
+        (unavail_rpt, avail_json),
+        requested_stage=CanonicalStage.STA,
+        artifact_stage=CanonicalStage.FINISH,
+    )
+    assert res_sta.winning_observation is avail_json
+    assert res_sta.selection_mode == "authoritative"
+    assert res_sta.authority_source_stage == CanonicalStage.STA
+    assert res_sta.winning_observation.canonical_stage == CanonicalStage.FINISH
+    assert res_sta.alternate_observations == ((unavail_rpt, "unavailable_candidate_excluded"),)
+
+    # 3. INVALID top-authority observation IS preserved and still beats AVAILABLE lower-authority observation
+    invalid_rpt = _make_obs("wns", ReportRole.FINISH_STA_RPT, "corrupt", status=MeasurementStatus.INVALID)
+    res_invalid_sta = select_authoritative_observation(
+        wns_def,
+        (avail_json, invalid_rpt),
+        requested_stage=CanonicalStage.STA,
+        artifact_stage=CanonicalStage.FINISH,
+    )
+    assert res_invalid_sta.winning_observation is invalid_rpt
+    assert res_invalid_sta.winning_observation.metric.status == MeasurementStatus.INVALID
+    assert res_invalid_sta.alternate_observations == ((avail_json, "lower_authority_role"),)
+
+    # 4. All candidate observations UNAVAILABLE -> stays all_unavailable without converting to INVALID (even with strict_definitions=True)
+    res_all_unavail = select_authoritative_observation(
+        wns_def,
+        (unavail_json, unavail_rpt),
+        requested_stage=CanonicalStage.STA,
+        artifact_stage=CanonicalStage.FINISH,
+        strict_definitions=True,
+    )
+    assert res_all_unavail.winning_observation is None
+    assert res_all_unavail.selection_mode == "all_unavailable"
+    assert res_all_unavail.conflict_observations == ()
+    assert len(res_all_unavail.alternate_observations) == 2
+    assert all(reason == "unavailable_candidate_excluded" for _, reason in res_all_unavail.alternate_observations)
+    assert any(d.code == "SEL-ALL-UNAVAILABLE-01" and d.disposition == "SKIPPED" and d.severity == "INFO" for d in res_all_unavail.diagnostics)
+
+    # 5. Tied top-authority conflict still triggers SEL-CONFLICT-01 even alongside an excluded UNAVAILABLE subordinate
+    avail_rpt_b = _make_obs("wns", ReportRole.FINISH_STA_RPT, -0.15, source_file="b.rpt")
+    res_tied_conflict = select_authoritative_observation(
+        wns_def,
+        (unavail_json, avail_rpt, avail_rpt_b),
+        requested_stage=CanonicalStage.STA,
+        artifact_stage=CanonicalStage.FINISH,
+    )
+    assert res_tied_conflict.winning_observation is None
+    assert res_tied_conflict.selection_mode == "authoritative_conflict"
+    assert res_tied_conflict.conflict_observations == (avail_rpt, avail_rpt_b)
+    assert (unavail_json, "unavailable_candidate_excluded") in res_tied_conflict.alternate_observations
+    assert any(d.code == "SEL-CONFLICT-01" for d in res_tied_conflict.diagnostics)
 
 
 # ---------------------------------------------------------------------------
