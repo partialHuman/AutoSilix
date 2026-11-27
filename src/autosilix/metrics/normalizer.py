@@ -17,6 +17,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from decimal import Decimal, DefaultContext, InvalidOperation, localcontext
 from types import MappingProxyType
 
 from autosilix.exceptions import ValidationError
@@ -238,16 +239,32 @@ def derive_source_half_ulp(
         return None
 
     net_exp = -len(frac) + exp
-    if net_exp < sys.float_info.min_10_exp or net_exp > sys.float_info.max_10_exp:
-        return None
 
-    try:
-        ulp_raw = 10.0**net_exp
-    except (OverflowError, ValueError):
-        return None
+    # Evaluate 0.5 * 10**net_exp * factor in Decimal space before converting to float so
+    # recoverable subnormal raw intermediates (e.g., 1e-308 s scaled by 1e9 -> 5e-300 ns)
+    # do not prematurely underflow to zero or subnormal prior to unit scaling.
+    with localcontext(DefaultContext.copy()):
+        try:
+            factor_dec = Decimal(str(factor))
+        except InvalidOperation:
+            return None
 
-    half_ulp = 0.5 * ulp_raw * factor
-    if not math.isfinite(half_ulp) or half_ulp < sys.float_info.min:
+        combined_exp10 = net_exp + factor_dec.adjusted()
+        if (
+            combined_exp10 < sys.float_info.min_10_exp - 2
+            or combined_exp10 > sys.float_info.max_10_exp + 2
+        ):
+            return None
+
+        try:
+            scaled_dec = (Decimal("0.5") * factor_dec).scaleb(net_exp)
+            half_ulp = float(scaled_dec)
+        except (OverflowError, ValueError, InvalidOperation):
+            return None
+
+    # Require finite, positive, normal binary64 precision on the final canonical result;
+    # subnormal or non-finite values lose significand precision and return None.
+    if not math.isfinite(half_ulp) or half_ulp <= 0.0 or half_ulp < sys.float_info.min:
         return None
     return half_ulp
 

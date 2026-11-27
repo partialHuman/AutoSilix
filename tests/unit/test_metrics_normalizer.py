@@ -667,3 +667,138 @@ def test_strict_definitions_rejects_unknown_metrics_in_observation_and_mapping()
     assert strict_map.diagnostics == ()
     assert strict_map.metrics["wns"].value == pytest.approx(-0.15)
     assert strict_map.metrics["wns"].unit == "ns"
+
+
+def test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_after_unit_scaling() -> None:
+    """CP2 CP1-F01: Recoverable subnormal raw intermediate preserves canonical half-ULP when unit scaling restores normal range."""
+    catalog = MetricDefinitionRegistry()
+    wns_defn = catalog.get("wns")
+    assert wns_defn is not None
+
+    mv_recoverable = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=0.0,
+        unit="s",
+        raw_value="1e-308",
+        raw_unit="s",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+        source_file_sha256=_SHA_A,
+    )
+    half_ulp = derive_source_half_ulp(mv_recoverable, definition=wns_defn)
+    assert half_ulp is not None
+    assert math.isfinite(half_ulp)
+    assert half_ulp == pytest.approx(5e-300, rel=1e-12)
+
+    # Genuinely unrepresentable canonical results (even after s -> ns 1e9 scaling) still return None.
+    for unrepresentable_token in ("1e-318", "1e-500"):
+        mv_unrep = MetricValue(
+            name="wns",
+            category=MetricCategory.TIMING,
+            value=0.0,
+            unit="s",
+            raw_value=unrepresentable_token,
+            raw_unit="s",
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256=_SHA_A,
+        )
+        assert derive_source_half_ulp(mv_unrep, definition=wns_defn) is None
+
+
+def test_batch_preserves_recoverable_subnormal_intermediate_alongside_valid_and_unresolvable() -> None:
+    """CP2 CP1-F01: Batch retains all observations and populates recoverable, unresolvable, and normal half-ULPs."""
+    obs_recoverable = MetricObservation(
+        observation_id="obs_subnormal_s_to_ns",
+        metric_name="wns",
+        metric=MetricValue(
+            name="wns",
+            category=MetricCategory.TIMING,
+            value=0.0,
+            unit="s",
+            raw_value=1e-308,
+            raw_unit="s",
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256=_SHA_A,
+            source_key="rec_wns",
+        ),
+        canonical_stage=CanonicalStage.FINISH,
+        report_role=ReportRole.SIGNOFF_JSON,
+        analysis_scope=AnalysisScope.SIGNOFF,
+        corner=CornerIdentity("default", CornerKind.DEFAULT),
+        parser_name="orfs_signoff_json",
+        source_json_pointer="/rec_wns",
+    )
+    obs_unrep = MetricObservation(
+        observation_id="obs_unrep_s_to_ns",
+        metric_name="wns",
+        metric=MetricValue(
+            name="wns",
+            category=MetricCategory.TIMING,
+            value=0.0,
+            unit="s",
+            raw_value=0.0,
+            raw_unit="s",
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256=_SHA_A,
+            source_key="unrep_wns",
+        ),
+        canonical_stage=CanonicalStage.FINISH,
+        report_role=ReportRole.SIGNOFF_JSON,
+        analysis_scope=AnalysisScope.SIGNOFF,
+        corner=CornerIdentity("default", CornerKind.DEFAULT),
+        parser_name="orfs_signoff_json",
+        source_json_pointer="/unrep_wns",
+    )
+    obs_normal = MetricObservation(
+        observation_id="obs_normal_tns",
+        metric_name="tns",
+        metric=MetricValue(
+            name="tns",
+            category=MetricCategory.TIMING,
+            value=-125.0,
+            unit="ps",
+            raw_value=-125.0,
+            raw_unit="ps",
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256=_SHA_A,
+            source_key="normal_tns",
+        ),
+        canonical_stage=CanonicalStage.FINISH,
+        report_role=ReportRole.SIGNOFF_JSON,
+        analysis_scope=AnalysisScope.SIGNOFF,
+        corner=CornerIdentity("default", CornerKind.DEFAULT),
+        parser_name="orfs_signoff_json",
+        source_json_pointer="/normal_tns",
+    )
+
+    lexical_map = {
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/rec_wns"): "1e-308",
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/unrep_wns"): "1e-318",
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/normal_tns"): "-125.0",
+    }
+
+    norm = MetricsNormalizer(MetricDefinitionRegistry())
+    batch = norm.normalize_observations((obs_recoverable, obs_unrep, obs_normal), lexical_tokens=lexical_map)
+
+    assert len(batch.observations) == 3
+    assert [o.observation_id for o in batch.observations] == [
+        "obs_subnormal_s_to_ns",
+        "obs_unrep_s_to_ns",
+        "obs_normal_tns",
+    ]
+    assert batch.diagnostics == ()
+    assert batch.lexical_half_ulps["obs_subnormal_s_to_ns"] == pytest.approx(5e-300, rel=1e-12)
+    assert batch.lexical_half_ulps["obs_unrep_s_to_ns"] is None
+    assert batch.lexical_half_ulps["obs_normal_tns"] == pytest.approx(0.00005)
+    assert batch.observations[2].metric.value == pytest.approx(-0.125)
+    assert batch.observations[2].metric.unit == "ns"
