@@ -1,7 +1,7 @@
 # AutoSilix M1.4d.2 Numerical Precision Policy Addendum
 
 - **Document Identifier**: `M1_4D_2_NUMERICAL_PRECISION_POLICY_ADDENDUM.md`
-- **Document Version**: `Rev 1.0`
+- **Document Version**: `Rev 1.1`
 - **Date**: `2026-11-28`
 - **Status**: **DOCUMENTATION ADDENDUM — PENDING DESIGN-OWNER ACCEPTANCE & INDEPENDENT CLOSURE REVIEW**
 - **Applies To**: Milestone `M1.4d.2` (`MetricsNormalizer` and lexical precision resolver)
@@ -13,6 +13,13 @@
   - [normalizer.py](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py)
   - [test_metrics_normalizer.py](file:///c:/Users/User/Documents/Projects/AutoSilix/tests/unit/test_metrics_normalizer.py)
   - [definitions.py](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/definitions.py) *(read-only reference for `LexicalTokenKey`, `PrecisionPolicy`, and `PrecisionSource`)*
+
+## Document Revision History
+
+| Revision | Date | Summary of Changes |
+|---|---|---|
+| **Rev 1.0** | 2026-11-28 | Initial M1.4d.2 numerical precision policy addendum documenting `derive_source_half_ulp()` at HEAD `f5c1ba24857617fb45df5d637058a1273fd11232` (initial documentation commit `a63a894ab54dd6a9679b65bc627126e48d451db9`). *(Section C & F classifications refined in `Rev 1.1` for DC1-F01.)* |
+| **Rev 1.1** | 2026-11-28 | **DC1-F01 correction**: Separated Sections C and F cleanly into explicit classification buckets (`Normal finite result`, `Accepted subnormal`, `Subnormal precision rejection`, `Zero underflow`, `Exponent-bound rejection`, `Overflow / non-finite fallback`, and `Invalid or unresolved lexical precision`), accurately distinguishing pre-conversion exponent-bound rejections (`1e-500`, `1e500`, `1e308 s`, `0.<400 zeros>1`), zero underflow after passing exponent bounds (`1e-325 ns`, `1e-335 s`), and representable-yet-rejected subnormal conversions exceeding `rel_error > 1e-9` (`1e-322 ns`, `1e-320 ps`). Preserved authority boundaries, implementation-pending approvals, and historical CP3 test status without modifying code or re-running the suite. |
 
 > [!IMPORTANT]
 > **Documentation Scope & Non-Acceptance Notice**: This addendum records the numerical precision rules implemented in [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py#L169-L276) at HEAD `f5c1ba24857617fb45df5d637058a1273fd11232`. It **supplements**, and does **not** silently modify or replace, `Rev 2.7` or `Rev 1.2`. Authoring this document does **not** constitute independent review or closure acceptance. Several quantitative safeguards documented here (notably the subnormal `1e-9` relative-error threshold, `len(exp_digits) > 6` exponent cap, and combined base-10 exponent bounds) are implementation-level numerical policies introduced during CP1–CP3 remediation and remain **pending explicit design-owner approval**.
@@ -69,15 +76,17 @@ The lexical half-ULP resolver is implemented by [`derive_source_half_ulp()`](fil
 
 ## C. Binary64 Result Classification
 
-Based on direct inspection of [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py#L246-L276) and `tests/unit/test_metrics_normalizer.py`, final canonical `half_ulp` outputs are classified into five cases:
+Based on direct inspection of [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py#L220-L276) and `tests/unit/test_metrics_normalizer.py`, final canonical `half_ulp` evaluation separates outcomes cleanly across seven distinct mechanisms (notably distinguishing pre-conversion exponent safeguards from actual IEEE 754 binary64 underflow-to-zero, and distinguishing accepted subnormals from representable floor subnormals rejected by the `1e-9` precision gate):
 
-| Case | Condition in `derive_source_half_ulp()` | Returned Result | Behavior & Evidence |
+| Classification | Exact Code Gate in `derive_source_half_ulp()` | Returned Result | Behavior & Verified Mechanism |
 |---|---|---|---|
-| **1. Positive finite normal binary64** | `math.isfinite(half_ulp)` and `half_ulp >= sys.float_info.min` (`~2.225e-308`) | Normalized `float` (`> 0.0`) | Accepted directly without extra relative-error gating. Covers normal metrics (`-1.23e-2`, `-0.0870`, `-500.00 ps -> ns`) and recoverable subnormal intermediates (`1e-308 s -> 5e-300 ns`). |
-| **2. Positive finite subnormal binary64** | `0.0 < half_ulp < sys.float_info.min` (`math.isfinite`) | Canonical `float` if `rel_error <= Decimal("1e-9")`; else `None` | Not rejected merely for being subnormal. Accepted when binary64 rounding error vs `scaled_dec` stays within `1e-9` (e.g., `1e-318 s -> 5e-310 ns`, `1e-308 ns -> 5e-309 ns`, `1e-307 ps -> 5e-311 ns`); rejected when relative rounding degradation exceeds `1e-9` (e.g., `1e-322 ns -> ns`). |
-| **3. Underflow to zero** | `combined_exp10 < sys.float_info.min_10_exp - 20`, or `float(scaled_dec) <= 0.0` | `None` | Rejected either by pre-conversion bound (`< -327`) or post-conversion check (`<= 0.0`), preventing silent `0.0` half-ULP fabrication (`1e-500 s`, `1e-325 ns`, `1e-335 s`). |
-| **4. Overflow and non-finite results** | `len(exp_digits) > 6`, `combined_exp10 > sys.float_info.max_10_exp + 2`, `OverflowError`, or `not math.isfinite(half_ulp)` | `None` | Rejected without raising into batch callers (`1e500`, `1e99999999`, `"1e" + "9"*5000`, `1e308 s -> ns`). Exact non-finite factor from `resolve_unit_factor()` is also rejected upfront (`<= 0.0` or non-finite). |
-| **5. Invalid or unresolved lexical precision** | `PrecisionSource.UNRESOLVED`, absent SHA/path/pointer, `raw_value` float without `lexical_tokens`, regex mismatch, or invalid `resolve_unit_factor()` | `None` | Clean unresolved sentinel (`None`), leaving batch execution non-discarding and enabling `TIM-XREF-01` / `TIM-INTRA-01` skips downstream. *(Exact integer metrics under `PrecisionSource.EXACT_INTEGER` intentionally return `0.0`.)* |
+| **1. Normal finite result** | Passes exponent guards; `math.isfinite(half_ulp)` and `half_ulp >= sys.float_info.min` (`~2.225e-308`) | Normalized `float` (`> 0.0`) | Accepted directly without subnormal relative-error gating. Covers normal metrics (`-1.23e-2 ns`, `-0.0870 ns`, `-500.00 ps -> ns`) and recoverable subnormal intermediates scaled into normal range (`1e-308 s -> 5e-300 ns`). |
+| **2. Accepted subnormal** | Passes exponent guards; `0.0 < half_ulp < sys.float_info.min` and `rel_error <= Decimal("1e-9")` | Subnormal `float` (`> 0.0`) | Subnormal binary64 value is not rejected solely because `half_ulp < sys.float_info.min`. Accepted when rounding error relative to `scaled_dec` stays within `1e-9` (`1e-318 s -> 5e-310 ns`, `rel_err ~ 3.06e-15`; `1e-308 ns -> 5e-309 ns`, `rel_err ~ 9.07e-17`; `1e-307 ps -> 5e-311 ns`, `rel_err ~ 4.64e-14`). |
+| **3. Subnormal precision rejection** | Passes exponent guards; `0.0 < half_ulp < sys.float_info.min` and `rel_error > Decimal("1e-9")` | `None` | Conversion produces a representable positive binary64 subnormal, **but not all representable subnormals are accepted**: floor values near `2**-1074` whose rounding distortion exceeds `1e-9` are rejected (`1e-322 ns -> fv = 5e-323`, `rel_err ~ 1.19e-2`; `1e-320 ps -> fv = 5e-324`, `rel_err ~ 1.19e-2`). |
+| **4. Zero underflow** | Passes `combined_exp10 >= sys.float_info.min_10_exp - 20` (`-327`), yet `float(scaled_dec)` rounds to binary64 `0.0` (`half_ulp <= 0.0`) | `None` | Rejected by `half_ulp <= 0.0`, preventing silent `0.0` half-ULP fabrication (`1e-325 ns -> comb = -325, float = 0.0`; `1e-335 s -> comb = -326, float = 0.0`). Note that `1e-325 ns` and `1e-335 s` genuinely reach `float(scaled_dec) == 0.0` (rather than hitting the pre-conversion `-327` bound). |
+| **5. Exponent-bound rejection** | `len(exp_digits) > 6`, or `combined_exp10 < sys.float_info.min_10_exp - 20` (`-327`), or `combined_exp10 > sys.float_info.max_10_exp + 2` (`310`) | `None` | Rejected **prior to `Decimal.scaleb` / binary64 conversion** by pre-conversion exponent safeguards (`1e-500 s` `comb = -491`; `1e-500 ns` `comb = -500`; `"0." + "0"*400 + "1" ns` `comb = -401`; `1e500 ns` `comb = 500`; `1e308 s` `comb = 317`; `1e99999999` and `"1e" + "9"*5000` via `len(exp_digits) > 6`). |
+| **6. Overflow / non-finite fallback** | `OverflowError`, `ValueError`, `InvalidOperation`, or `not math.isfinite(half_ulp)` on `float(scaled_dec)` (or non-finite / `<= 0.0` `factor`) | `None` | Secondary defensive boundary caught locally without escaping into `normalize_observations()` if any borderline scale passes `combined_exp10 <= 310` yet yields non-finite binary64 `inf`/`nan` or invalid factor. |
+| **7. Invalid or unresolved lexical precision** | `PrecisionSource.UNRESOLVED`, absent SHA/path/pointer, `raw_value` float without `lexical_tokens`, regex mismatch, or `ValueError` from `resolve_unit_factor()` | `None` | Clean unresolved sentinel (`None`), keeping batch normalization non-discarding and allowing downstream validation skips. *(Distinct from `PrecisionSource.EXACT_INTEGER`, which returns exact `0.0`.)* |
 
 ---
 
@@ -116,19 +125,24 @@ In [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSil
 
 ## F. Boundary Examples (Verified Test Cases Only)
 
-The table below reflects **explicit test cases in [`test_metrics_normalizer.py`](file:///c:/Users/User/Documents/Projects/AutoSilix/tests/unit/test_metrics_normalizer.py)** rather than an exhaustive mathematical proof over all real numbers:
+The table below reflects **explicit test cases in [`test_metrics_normalizer.py`](file:///c:/Users/User/Documents/Projects/AutoSilix/tests/unit/test_metrics_normalizer.py)** paired with their exact code path in [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py#L220-L276), rather than an exhaustive mathematical proof over all real numbers:
 
-| Lexical Token | Raw Unit | Canonical Unit | Expected Return | Governing Test Function | Classification / Notes |
+| Lexical Token | Raw Unit | Canonical Unit | Expected Return | Exact Mechanism Classification | Governing Test Function |
 |---|---|---|---|---|---|
-| `"1e-308"` | `s` | `ns` | `pytest.approx(5e-300, rel=1e-12)` | `test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_after_unit_scaling`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` | Normal binary64 restored via `1e9` scaling |
-| `"1e-318"` | `s` | `ns` | `pytest.approx(5e-310, rel=1e-12)` | `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow`, `test_batch_preserves_normal_subnormal_and_underflow_observations` | Representable subnormal (`0 < x < sys.float_info.min`, `rel_err <= 1e-9`) |
-| `"1e-308"` | `ns` | `ns` | `pytest.approx(5e-309, rel=1e-12)` | `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` | Representable subnormal (`< sys.float_info.min`) |
-| `"1e-307"` | `ps` | `ns` | `pytest.approx(5e-311, rel=1e-12)` | `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` | Representable subnormal after `1e-3` scaling |
-| `"1e-500"` | `s` | `ns` | `None` (unresolved) | `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow`, `test_batch_preserves_normal_subnormal_and_underflow_observations` | Underflow (`combined_exp10 < min_10_exp - 20`) |
-| `"1e-325"`, `"1e-322"` | `ns` | `ns` | `None` (unresolved) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow` | Underflow / subnormal accuracy `rel_err > 1e-9` rejected |
-| `"1e500"`, `"1e99999999"`, `"1e" + "9"*5000`, `"1e308"` (`s -> ns`) | `ns` / `s` | `ns` | `None` (unresolved) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow` | Overflow / exponent-digit cap rejected without raising |
-| `"1e-500"`, `"0." + "0"*400 + "1"` | `ns` | `ns` | `None` (unresolved) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow` | Extreme negative exponent / fractional zeros -> `None` |
-| `"-1.23e-2"`, `"-0.0870"` | `ns` | `ns` | `pytest.approx(5e-5)` | `test_derive_source_half_ulp_preserves_normal_scientific_and_trailing_zeros`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` | Ordinary scientific notation & trailing-zero decimals |
+| `"1e-308"` | `s` | `ns` | `5e-300` (`pytest.approx(..., rel=1e-12)`) | **Normal finite result** (`comb = -299`, `fv = 5e-300 >= sys.float_info.min`) | `test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_after_unit_scaling`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` |
+| `"-1.23e-2"`, `"-0.0870"` | `ns` | `ns` | `5e-5` (`pytest.approx`) | **Normal finite result** (`comb = -4`, ordinary scientific / trailing-zero precision) | `test_derive_source_half_ulp_preserves_normal_scientific_and_trailing_zeros`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` |
+| `"-500.00"` | `ps` | `ns` | `5e-6` (`0.000005`, `pytest.approx`) | **Normal finite result** (`comb = -5`, `1e-3` unit scaling) | `test_batch_preserves_normal_subnormal_and_underflow_observations` |
+| `"1e-318"` | `s` | `ns` | `5e-310` (`pytest.approx(..., rel=1e-12)`) | **Accepted subnormal** (`comb = -309`, `0 < fv < sys.float_info.min`, `rel_err ~ 3.06e-15 <= 1e-9`) | `test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_after_unit_scaling`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow`, `test_batch_preserves_normal_subnormal_and_underflow_observations` |
+| `"1e-308"` | `ns` | `ns` | `5e-309` (`pytest.approx(..., rel=1e-12)`) | **Accepted subnormal** (`comb = -308`, `fv = 5e-309 < sys.float_info.min`, `rel_err ~ 9.07e-17 <= 1e-9`) | `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` |
+| `"1e-307"` | `ps` | `ns` | `5e-311` (`pytest.approx(..., rel=1e-12)`) | **Accepted subnormal** (`comb = -310`, `fv = 5e-311 < sys.float_info.min`, `rel_err ~ 4.64e-14 <= 1e-9`) | `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` |
+| `"1e-322"` | `ns` | `ns` | `None` (unresolved) | **Subnormal precision rejection** (`comb = -322`, `fv = 5e-323 > 0`, `rel_err ~ 1.19e-2 > 1e-9`) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow` |
+| `"1e-320"` | `ps` | `ns` | `None` (unresolved) | **Subnormal precision rejection** (`comb = -323`, `fv = 5e-324 > 0`, `rel_err ~ 1.19e-2 > 1e-9`) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow` |
+| `"1e-325"` | `ns` | `ns` | `None` (unresolved) | **Zero underflow** (`comb = -325 >= -327`, passes exponent bound; `float(5e-326) == 0.0 -> None`) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow` |
+| `"1e-335"` | `s` | `ns` | `None` (unresolved) | **Zero underflow** (`comb = -326 >= -327`, passes exponent bound; `float(5e-327) == 0.0 -> None`) | `test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_after_unit_scaling` |
+| `"1e-500"` | `s` | `ns` | `None` (unresolved) | **Exponent-bound rejection** (`comb = -491 < -327`, rejected before conversion) | `test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_after_unit_scaling`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow`, `test_batch_preserves_normal_subnormal_and_underflow_observations` |
+| `"1e-500"`, `"0." + "0"*400 + "1"` | `ns` | `ns` | `None` (unresolved) | **Exponent-bound rejection** (`comb = -500`, `comb = -401 < -327`, rejected before conversion) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` |
+| `"1e500"` (`ns`), `"1e308"` (`s`) | `ns` / `s` | `ns` | `None` (unresolved) | **Exponent-bound rejection** (`comb = 500`, `comb = 317 > 310`, rejected before conversion) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow`, `test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow` |
+| `"1e99999999"`, `"1e" + "9"*5000` | `ns` | `ns` | `None` (unresolved) | **Exponent-bound rejection** (exponent-string digit guard `len(exp_digits) > 6`) | `test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow`, `test_batch_with_extreme_lexical_token_retains_all_observations` |
 
 ---
 
