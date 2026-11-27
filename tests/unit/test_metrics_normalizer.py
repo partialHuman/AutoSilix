@@ -437,3 +437,233 @@ def test_genuine_m13c_and_m06_fixtures_normalize_idempotently_in_tmp_path(tmp_pa
     pass2 = norm.normalize_observations(pass1.observations)
     assert pass2.diagnostics == ()
     assert pass2.observations == pass1.observations
+
+
+@pytest.mark.parametrize(
+    ("token", "unit", "raw_unit"),
+    [
+        ("1e500", "ns", "ns"),
+        ("1e99999999", "ns", "ns"),
+        ("1e" + "9" * 5000, "ns", "ns"),
+        ("1e-500", "ns", "ns"),
+        ("1e-308", "ns", "ns"),
+        ("1e-307", "ps", "ps"),
+        ("0." + "0" * 400 + "1", "ns", "ns"),
+        ("1e308", "s", "s"),
+    ],
+)
+def test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_underflow(
+    token: str,
+    unit: str,
+    raw_unit: str,
+) -> None:
+    """CP1 F-01: Extreme lexical exponents must yield None without OverflowError, ValueError, or subnormal zero."""
+    catalog = MetricDefinitionRegistry()
+    wns_defn = catalog.get("wns")
+    assert wns_defn is not None
+
+    mv = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=-1.0,
+        unit=unit,
+        raw_value=token,
+        raw_unit=raw_unit,
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+        source_file_sha256=_SHA_A,
+    )
+    assert derive_source_half_ulp(mv, definition=wns_defn) is None
+
+
+def test_derive_source_half_ulp_preserves_normal_scientific_and_trailing_zeros() -> None:
+    """CP1 F-01: Ordinary scientific notation and trailing-zero decimals preserve exact half-ULP."""
+    catalog = MetricDefinitionRegistry()
+    wns_defn = catalog.get("wns")
+    assert wns_defn is not None
+
+    mv_sci = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=-0.0123,
+        unit="ns",
+        raw_value="-1.23e-2",
+        raw_unit="ns",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    mv_trailing = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=-0.087,
+        unit="ns",
+        raw_value="-0.0870",
+        raw_unit="ns",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    mv_scaled = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=-12.3,
+        unit="ns",
+        raw_value="-1.23e1",
+        raw_unit="ps",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    assert derive_source_half_ulp(mv_sci, definition=wns_defn) == pytest.approx(5e-5)
+    assert derive_source_half_ulp(mv_trailing, definition=wns_defn) == pytest.approx(5e-5)
+    assert derive_source_half_ulp(mv_scaled, definition=wns_defn) == pytest.approx(5e-5)
+
+
+def test_batch_with_extreme_lexical_token_retains_all_observations() -> None:
+    """CP1 F-01: Extreme lexical token must not abort batch normalization or drop valid observations."""
+    obs_extreme = _make_obs(
+        "wns",
+        -1.0,
+        "ns",
+        raw_value="1e500",
+        raw_unit="ns",
+        source_file="reports/6_report.json",
+        source_key="extreme_wns",
+        source_json_pointer="/extreme_wns",
+    )
+    obs_valid = _make_obs(
+        "tns",
+        -250.0,
+        "ps",
+        raw_value="-250.0",
+        raw_unit="ps",
+        source_file="reports/6_report.json",
+        source_key="valid_tns",
+        source_json_pointer="/valid_tns",
+    )
+    obs_extreme = MetricObservation(
+        observation_id="obs_extreme_exp",
+        metric_name=obs_extreme.metric_name,
+        metric=obs_extreme.metric,
+        canonical_stage=obs_extreme.canonical_stage,
+        report_role=obs_extreme.report_role,
+        analysis_scope=obs_extreme.analysis_scope,
+        corner=obs_extreme.corner,
+        parser_name=obs_extreme.parser_name,
+        source_json_pointer=obs_extreme.source_json_pointer,
+    )
+    obs_valid = MetricObservation(
+        observation_id="obs_valid_tns",
+        metric_name=obs_valid.metric_name,
+        metric=obs_valid.metric,
+        canonical_stage=obs_valid.canonical_stage,
+        report_role=obs_valid.report_role,
+        analysis_scope=obs_valid.analysis_scope,
+        corner=obs_valid.corner,
+        parser_name=obs_valid.parser_name,
+        source_json_pointer=obs_valid.source_json_pointer,
+    )
+
+    lexical_map = {
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/extreme_wns"): "1e99999999",
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/valid_tns"): "-250.0",
+    }
+    norm = MetricsNormalizer(MetricDefinitionRegistry())
+    batch = norm.normalize_observations((obs_extreme, obs_valid), lexical_tokens=lexical_map)
+
+    assert len(batch.observations) == 2
+    assert batch.lexical_half_ulps["obs_extreme_exp"] is None
+    assert batch.lexical_half_ulps["obs_valid_tns"] == pytest.approx(0.00005)
+    assert batch.observations[1].metric.value == pytest.approx(-0.25)
+    assert batch.observations[1].metric.unit == "ns"
+
+
+def test_strict_definitions_rejects_unknown_metrics_in_observation_and_mapping() -> None:
+    """CP1 F-02: strict_definitions=True raises ValidationError on unknown metrics; False preserves + warns."""
+    obs_unknown = _make_obs(
+        "unregistered_metric_z",
+        42.0,
+        "ns",
+        category=MetricCategory.FLOW,
+        source_file="reports/6_report.json",
+    )
+    obs_unknown_unavail = _make_obs(
+        "unregistered_metric_unavail",
+        None,
+        "ns",
+        category=MetricCategory.FLOW,
+        status=MeasurementStatus.UNAVAILABLE,
+        source_file="reports/6_report.json",
+    )
+    obs_registered = _make_obs(
+        "wns",
+        -150.0,
+        "ps",
+        source_file="reports/6_report.json",
+    )
+    mv_unknown = MetricValue(
+        name="unregistered_metric_z",
+        category=MetricCategory.FLOW,
+        value=42.0,
+        unit="ns",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    mv_unknown_unavail = MetricValue.create_unavailable(
+        name="unregistered_metric_unavail",
+        category=MetricCategory.FLOW,
+        unit="ns",
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    mv_registered = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=-150.0,
+        unit="ps",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+
+    permissive = MetricsNormalizer(MetricDefinitionRegistry(), strict_definitions=False)
+    perm_obs, perm_diags = permissive.normalize_observation(obs_unknown)
+    assert perm_obs == obs_unknown
+    assert any(d.code == "NORM-UNKNOWN-METRIC-01" and d.metric_name == "unregistered_metric_z" for d in perm_diags)
+
+    perm_map = permissive.normalize_mapping({"unregistered_metric_z": mv_unknown})
+    assert perm_map.metrics["unregistered_metric_z"] == mv_unknown
+    assert any(
+        d.code == "NORM-UNKNOWN-METRIC-01"
+        and d.metric_name == "unregistered_metric_z"
+        and d.dict_key == "unregistered_metric_z"
+        for d in perm_map.diagnostics
+    )
+
+    strict = MetricsNormalizer(MetricDefinitionRegistry(), strict_definitions=True)
+    with pytest.raises(ValidationError, match="strict_definitions=True"):
+        strict.normalize_observation(obs_unknown)
+    with pytest.raises(ValidationError, match="strict_definitions=True"):
+        strict.normalize_observation(obs_unknown_unavail)
+    with pytest.raises(ValidationError, match="strict_definitions=True"):
+        strict.normalize_observations((obs_registered, obs_unknown))
+    with pytest.raises(ValidationError, match="strict_definitions=True"):
+        strict.normalize_mapping({"unregistered_metric_z": mv_unknown})
+    with pytest.raises(ValidationError, match="strict_definitions=True"):
+        strict.normalize_mapping({"unregistered_metric_unavail": mv_unknown_unavail})
+    with pytest.raises(ValidationError, match="strict_definitions=True"):
+        permissive.normalize_mapping({"unregistered_metric_z": mv_unknown}, strict_definitions=True)
+
+    # Registered metrics continue normalizing cleanly under strict_definitions=True
+    strict_obs, strict_diags = strict.normalize_observation(obs_registered)
+    assert strict_diags == ()
+    assert strict_obs.metric.value == pytest.approx(-0.15)
+    assert strict_obs.metric.unit == "ns"
+
+    strict_map = strict.normalize_mapping({"wns": mv_registered})
+    assert strict_map.diagnostics == ()
+    assert strict_map.metrics["wns"].value == pytest.approx(-0.15)
+    assert strict_map.metrics["wns"].unit == "ns"

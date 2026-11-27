@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
@@ -215,7 +216,16 @@ def derive_source_half_ulp(
         return None
 
     frac = m.group(2) or ""
-    exp = int(m.group(3)) if m.group(3) is not None else 0
+    exp_token = m.group(3)
+    if exp_token is not None:
+        exp_sign = -1 if exp_token[0] == "-" else 1
+        exp_digits = exp_token.lstrip("+-0") or "0"
+        if len(exp_digits) > 6:
+            return None
+        exp = exp_sign * int(exp_digits)
+    else:
+        exp = 0
+
     raw_unit = metric.raw_unit if metric.raw_unit is not None else metric.unit
     canonical_unit = definition.canonical_unit if definition is not None else metric.unit
 
@@ -224,9 +234,20 @@ def derive_source_half_ulp(
     except ValueError:
         return None
 
-    ulp_raw = 10.0 ** (-len(frac) + exp)
+    if not math.isfinite(factor) or factor <= 0.0:
+        return None
+
+    net_exp = -len(frac) + exp
+    if net_exp < sys.float_info.min_10_exp or net_exp > sys.float_info.max_10_exp:
+        return None
+
+    try:
+        ulp_raw = 10.0**net_exp
+    except (OverflowError, ValueError):
+        return None
+
     half_ulp = 0.5 * ulp_raw * factor
-    if not math.isfinite(half_ulp):
+    if not math.isfinite(half_ulp) or half_ulp < sys.float_info.min:
         return None
     return half_ulp
 
@@ -263,6 +284,12 @@ class MetricsNormalizer:
         """Normalize a single MetricObservation idempotently while preserving attribution and raw evidence."""
         metric = observation.metric
         defn = self._definitions.get(observation.metric_name)
+
+        if defn is None and self._strict_definitions:
+            raise ValidationError(
+                f"Metric '{observation.metric_name}' is not in MetricDefinitionRegistry "
+                "and strict_definitions=True."
+            )
 
         if metric.status == MeasurementStatus.UNAVAILABLE:
             return observation, ()
@@ -365,6 +392,12 @@ class MetricsNormalizer:
                 )
 
             defn = self._definitions.get(metric.name)
+            if defn is None and strict:
+                raise ValidationError(
+                    f"Metric '{metric.name}' is not in MetricDefinitionRegistry "
+                    "and strict_definitions=True."
+                )
+
             if metric.status in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
                 out_map[dict_key] = metric
                 continue
