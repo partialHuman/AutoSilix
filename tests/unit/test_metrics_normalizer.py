@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -447,7 +448,8 @@ def test_genuine_m13c_and_m06_fixtures_normalize_idempotently_in_tmp_path(tmp_pa
         ("1e" + "9" * 5000, "ns", "ns"),
         ("1e-500", "ns", "ns"),
         ("1e-325", "ns", "ns"),
-        ("1e-322", "ps", "ps"),
+        ("1e-322", "ns", "ns"),
+        ("1e-320", "ps", "ps"),
         ("0." + "0" * 400 + "1", "ns", "ns"),
         ("1e308", "s", "s"),
     ],
@@ -457,7 +459,7 @@ def test_derive_source_half_ulp_handles_extreme_exponents_without_overflow_or_un
     unit: str,
     raw_unit: str,
 ) -> None:
-    """CP1 F-01: Extreme lexical exponents must yield None without OverflowError, ValueError, or subnormal zero."""
+    """CP1 F-01 / CP3: Extreme lexical exponents and underflowing floor values yield None without OverflowError or ValueError."""
     catalog = MetricDefinitionRegistry()
     wns_defn = catalog.get("wns")
     assert wns_defn is not None
@@ -675,7 +677,6 @@ def test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_aft
     wns_defn = catalog.get("wns")
     assert wns_defn is not None
 
-    # Representable subnormal intermediate restored to normal range (1e-308 s -> 5e-300 ns)
     mv_recoverable = MetricValue(
         name="wns",
         category=MetricCategory.TIMING,
@@ -693,31 +694,25 @@ def test_derive_source_half_ulp_preserves_recoverable_subnormal_intermediate_aft
     assert math.isfinite(half_ulp)
     assert half_ulp == pytest.approx(5e-300, rel=1e-12)
 
-    # Representable positive subnormal binary64 canonical results must also be accepted.
-    for token, raw_unit, expected_half_ulp in [
-        ("1e-318", "s", 5e-310),
-        ("1e-308", "ns", 5e-309),
-        ("1e-307", "ps", 5e-311),
-    ]:
-        mv_subnormal = MetricValue(
-            name="wns",
-            category=MetricCategory.TIMING,
-            value=0.0,
-            unit=raw_unit,
-            raw_value=token,
-            raw_unit=raw_unit,
-            status=MeasurementStatus.TOOL_REPORTED,
-            stage="finish",
-            source_file="reports/6_report.json",
-            source_file_sha256=_SHA_A,
-        )
-        subnormal_half_ulp = derive_source_half_ulp(mv_subnormal, definition=wns_defn)
-        assert subnormal_half_ulp is not None
-        assert math.isfinite(subnormal_half_ulp)
-        assert subnormal_half_ulp > 0.0
-        assert subnormal_half_ulp == pytest.approx(expected_half_ulp, rel=1e-12)
+    # Representable subnormal canonical result after s -> ns 1e9 scaling is accepted.
+    mv_subnormal = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=0.0,
+        unit="s",
+        raw_value="1e-318",
+        raw_unit="s",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+        source_file_sha256=_SHA_A,
+    )
+    subnormal_half_ulp = derive_source_half_ulp(mv_subnormal, definition=wns_defn)
+    assert subnormal_half_ulp is not None
+    assert 0.0 < subnormal_half_ulp < sys.float_info.min
+    assert subnormal_half_ulp == pytest.approx(5e-310, rel=1e-12)
 
-    # Genuinely underflowing canonical results (even after s -> ns 1e9 scaling) return None.
+    # Genuinely unrepresentable canonical results (even after s -> ns 1e9 scaling) still return None.
     for unrepresentable_token in ("1e-335", "1e-500"):
         mv_unrep = MetricValue(
             name="wns",
@@ -829,18 +824,70 @@ def test_batch_preserves_recoverable_subnormal_intermediate_alongside_valid_and_
     assert batch.observations[2].metric.unit == "ns"
 
 
-def test_batch_retains_normal_subnormal_and_underflowing_observations() -> None:
-    """CP3 CP2-F01: Batch preserves normal, representable subnormal, and genuinely underflowing observations."""
+@pytest.mark.parametrize(
+    ("token", "raw_unit", "expected_half_ulp", "expect_subnormal"),
+    [
+        ("1e-308", "s", 5e-300, False),
+        ("1e-318", "s", 5e-310, True),
+        ("1e-308", "ns", 5e-309, True),
+        ("1e-307", "ps", 5e-311, True),
+        ("1e-500", "s", None, False),
+        ("1e500", "ns", None, False),
+        ("1e-500", "ns", None, False),
+        ("-1.23e-2", "ns", 5e-5, False),
+        ("-0.0870", "ns", 5e-5, False),
+    ],
+)
+def test_derive_source_half_ulp_accepts_representable_subnormals_and_rejects_underflow(
+    token: str,
+    raw_unit: str,
+    expected_half_ulp: float | None,
+    expect_subnormal: bool,
+) -> None:
+    """CP3 CP2-F01: Accept normal and reliably representable subnormal canonical half-ULPs; reject underflow/overflow."""
+    catalog = MetricDefinitionRegistry()
+    wns_defn = catalog.get("wns")
+    assert wns_defn is not None
+
+    mv = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=0.0,
+        unit=raw_unit,
+        raw_value=token,
+        raw_unit=raw_unit,
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+        source_file_sha256=_SHA_A,
+    )
+    actual = derive_source_half_ulp(mv, definition=wns_defn)
+    if expected_half_ulp is None:
+        assert actual is None
+    else:
+        assert actual is not None
+        assert math.isfinite(actual)
+        assert actual > 0.0
+        if expect_subnormal:
+            assert actual < sys.float_info.min
+        else:
+            assert actual >= sys.float_info.min
+        assert actual == pytest.approx(expected_half_ulp, rel=1e-12)
+
+
+def test_batch_preserves_normal_subnormal_and_underflow_observations() -> None:
+    """CP3 CP2-F01: Batch retains normal, subnormal, and genuinely underflowing observations with exact attribution."""
+    corner_default = CornerIdentity("default", CornerKind.DEFAULT)
     obs_normal = MetricObservation(
         observation_id="obs_cp3_normal",
-        metric_name="wns",
+        metric_name="tns",
         metric=MetricValue(
-            name="wns",
+            name="tns",
             category=MetricCategory.TIMING,
-            value=0.0,
-            unit="s",
-            raw_value=1e-308,
-            raw_unit="s",
+            value=-500.0,
+            unit="ps",
+            raw_value=-500.0,
+            raw_unit="ps",
             status=MeasurementStatus.TOOL_REPORTED,
             stage="finish",
             source_file="reports/6_report.json",
@@ -850,7 +897,7 @@ def test_batch_retains_normal_subnormal_and_underflowing_observations() -> None:
         canonical_stage=CanonicalStage.FINISH,
         report_role=ReportRole.SIGNOFF_JSON,
         analysis_scope=AnalysisScope.SIGNOFF,
-        corner=CornerIdentity("default", CornerKind.DEFAULT),
+        corner=corner_default,
         parser_name="orfs_signoff_json",
         source_json_pointer="/cp3_normal",
     )
@@ -862,7 +909,7 @@ def test_batch_retains_normal_subnormal_and_underflowing_observations() -> None:
             category=MetricCategory.TIMING,
             value=0.0,
             unit="s",
-            raw_value=0.0,
+            raw_value=1e-318,
             raw_unit="s",
             status=MeasurementStatus.TOOL_REPORTED,
             stage="finish",
@@ -873,7 +920,7 @@ def test_batch_retains_normal_subnormal_and_underflowing_observations() -> None:
         canonical_stage=CanonicalStage.FINISH,
         report_role=ReportRole.SIGNOFF_JSON,
         analysis_scope=AnalysisScope.SIGNOFF,
-        corner=CornerIdentity("default", CornerKind.DEFAULT),
+        corner=corner_default,
         parser_name="orfs_signoff_json",
         source_json_pointer="/cp3_subnormal",
     )
@@ -896,13 +943,13 @@ def test_batch_retains_normal_subnormal_and_underflowing_observations() -> None:
         canonical_stage=CanonicalStage.FINISH,
         report_role=ReportRole.SIGNOFF_JSON,
         analysis_scope=AnalysisScope.SIGNOFF,
-        corner=CornerIdentity("default", CornerKind.DEFAULT),
+        corner=corner_default,
         parser_name="orfs_signoff_json",
         source_json_pointer="/cp3_underflow",
     )
 
     lexical_map = {
-        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/cp3_normal"): "1e-308",
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/cp3_normal"): "-500.00",
         LexicalTokenKey(_SHA_A, "reports/6_report.json", "/cp3_subnormal"): "1e-318",
         LexicalTokenKey(_SHA_A, "reports/6_report.json", "/cp3_underflow"): "1e-500",
     }
@@ -911,14 +958,25 @@ def test_batch_retains_normal_subnormal_and_underflowing_observations() -> None:
     batch = norm.normalize_observations((obs_normal, obs_subnormal, obs_underflow), lexical_tokens=lexical_map)
 
     assert len(batch.observations) == 3
-    assert [o.observation_id for o in batch.observations] == [
-        "obs_cp3_normal",
-        "obs_cp3_subnormal",
-        "obs_cp3_underflow",
-    ]
-    assert [o.canonical_stage for o in batch.observations] == [CanonicalStage.FINISH] * 3
-    assert [o.report_role for o in batch.observations] == [ReportRole.SIGNOFF_JSON] * 3
     assert batch.diagnostics == ()
-    assert batch.lexical_half_ulps["obs_cp3_normal"] == pytest.approx(5e-300, rel=1e-12)
-    assert batch.lexical_half_ulps["obs_cp3_subnormal"] == pytest.approx(5e-310, rel=1e-12)
+
+    for original, normalized in zip((obs_normal, obs_subnormal, obs_underflow), batch.observations, strict=True):
+        assert normalized.observation_id == original.observation_id
+        assert normalized.canonical_stage == original.canonical_stage
+        assert normalized.report_role == original.report_role
+        assert normalized.analysis_scope == original.analysis_scope
+        assert normalized.corner == original.corner
+        assert normalized.parser_name == original.parser_name
+        assert normalized.source_json_pointer == original.source_json_pointer
+        assert normalized.metric.raw_unit == original.metric.raw_unit
+
+    assert batch.observations[0].metric.value == pytest.approx(-0.5)
+    assert batch.observations[0].metric.unit == "ns"
+    assert batch.lexical_half_ulps["obs_cp3_normal"] == pytest.approx(0.000005)
+
+    subnormal_ulp = batch.lexical_half_ulps["obs_cp3_subnormal"]
+    assert subnormal_ulp is not None
+    assert 0.0 < subnormal_ulp < sys.float_info.min
+    assert subnormal_ulp == pytest.approx(5e-310, rel=1e-12)
+
     assert batch.lexical_half_ulps["obs_cp3_underflow"] is None
