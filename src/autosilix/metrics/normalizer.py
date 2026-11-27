@@ -250,10 +250,9 @@ def derive_source_half_ulp(
             return None
 
         combined_exp10 = net_exp + factor_dec.adjusted()
-        if (
-            combined_exp10 < sys.float_info.min_10_exp - 2
-            or combined_exp10 > sys.float_info.max_10_exp + 2
-        ):
+        # IEEE 754 binary64 smallest positive subnormal is ~4.94e-324; anything below 1e-325
+        # underflows to 0.0, and anything above ~1.8e308 overflows to inf.
+        if combined_exp10 < -325 or combined_exp10 > sys.float_info.max_10_exp + 2:
             return None
 
         try:
@@ -262,9 +261,10 @@ def derive_source_half_ulp(
         except (OverflowError, ValueError, InvalidOperation):
             return None
 
-    # Require finite, positive, normal binary64 precision on the final canonical result;
-    # subnormal or non-finite values lose significand precision and return None.
-    if not math.isfinite(half_ulp) or half_ulp <= 0.0 or half_ulp < sys.float_info.min:
+    # Accept finite normal and representable subnormal positive binary64 results
+    # (do not reject values solely because half_ulp < sys.float_info.min), while
+    # returning None on underflow to zero (half_ulp <= 0.0) or non-finite overflow.
+    if not math.isfinite(half_ulp) or half_ulp <= 0.0:
         return None
     return half_ulp
 
