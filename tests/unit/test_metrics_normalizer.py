@@ -1,0 +1,439 @@
+"""Unit and adversarial tests for M1.4d.2 MetricsNormalizer and lexical token precision (B-04, F-11, A-02)."""
+
+from __future__ import annotations
+
+import math
+import shutil
+from pathlib import Path
+
+import pytest
+
+from autosilix.exceptions import ValidationError
+from autosilix.metrics.definitions import (
+    AnalysisScope,
+    CanonicalStage,
+    CornerIdentity,
+    CornerKind,
+    LexicalTokenKey,
+    MetricDefinitionRegistry,
+    MetricObservation,
+    ReportRole,
+)
+from autosilix.metrics.models import MeasurementStatus, MetricCategory, MetricValue
+from autosilix.metrics.normalizer import (
+    MetricsNormalizer,
+    derive_source_half_ulp,
+    make_json_pointer,
+)
+from autosilix.metrics.parsers.finish_rpt import OpenSTAFinishParser
+from autosilix.metrics.parsers.route_log import TritonRouteLogParser
+from autosilix.metrics.parsers.signoff_json import OrfsSignoffJsonParser
+from autosilix.metrics.parsers.synth_json import OrfsSynthJsonParser
+from autosilix.metrics.parsers.yosys_log import YosysLogParser
+
+_SHA_A = "a" * 64
+_SHA_B = "b" * 64
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _make_obs(
+    name: str,
+    value: float | int | str | None,
+    unit: str | None,
+    *,
+    category: MetricCategory = MetricCategory.TIMING,
+    status: MeasurementStatus = MeasurementStatus.TOOL_REPORTED,
+    stage: CanonicalStage = CanonicalStage.FINISH,
+    role: ReportRole = ReportRole.SIGNOFF_JSON,
+    scope: AnalysisScope = AnalysisScope.SIGNOFF,
+    corner: CornerIdentity | None = None,
+    raw_value: object = None,
+    raw_unit: str | None = None,
+    source_file: str = "reports/finish/6_report.json",
+    sha256: str = _SHA_A,
+    source_key: str | None = None,
+    source_json_pointer: str | None = None,
+) -> MetricObservation:
+    if status == MeasurementStatus.UNAVAILABLE:
+        mv = MetricValue.create_unavailable(
+            name=name,
+            category=category,
+            unit=unit,
+            stage=stage.value,
+            source_file=source_file,
+            source_file_sha256=sha256,
+            reason="metric not produced at stage",
+        )
+    elif status == MeasurementStatus.INVALID:
+        mv = MetricValue(
+            name=name,
+            category=category,
+            value=None,
+            unit=unit,
+            status=MeasurementStatus.INVALID,
+            stage=stage.value,
+            source_file=source_file,
+            source_file_sha256=sha256,
+            raw_value=raw_value if raw_value is not None else value,
+            raw_unit=raw_unit if raw_unit is not None else unit,
+            notes="pre-existing invalid metric",
+            validation_status="FAILED: pre-existing invalid metric",
+        )
+    else:
+        mv = MetricValue(
+            name=name,
+            category=category,
+            value=value,
+            unit=unit,
+            status=status,
+            stage=stage.value,
+            source_file=source_file,
+            source_file_sha256=sha256,
+            source_key=source_key,
+            raw_value=raw_value,
+            raw_unit=raw_unit,
+        )
+    return MetricObservation(
+        observation_id=f"obs:{name}:{role.value}:{stage.value}",
+        metric_name=name,
+        metric=mv,
+        canonical_stage=stage,
+        report_role=role,
+        analysis_scope=scope,
+        corner=corner or CornerIdentity("typical", CornerKind.SINGLE),
+        parser_name="test.parser",
+        source_json_pointer=source_json_pointer,
+    )
+
+
+def test_unit_scaling_across_all_canonical_families_and_idempotency() -> None:
+    """Normalize power, frequency, time, area, length, utilization, counts and verify exact idempotency."""
+    norm = MetricsNormalizer(MetricDefinitionRegistry())
+
+    cases = [
+        ("total_power", 0.0028505, "W", MetricCategory.POWER, 2.8505, "mW"),
+        ("internal_power", 2126.5, "uW", MetricCategory.POWER, 2.1265, "mW"),
+        ("leakage_power", 300.0, "nW", MetricCategory.POWER, 0.0003, "mW"),
+        ("fmax_reg2reg_mhz", 3.63418e8, "Hz", MetricCategory.TIMING, 363.418, "MHz"),
+        ("fmax_reg2reg_mhz:core_clock", 0.5, "GHz", MetricCategory.TIMING, 500.0, "MHz"),
+        ("wns", 1.5e-9, "s", MetricCategory.TIMING, 1.5, "ns"),
+        ("clock_period", 2800.0, "ps", MetricCategory.TIMING, 2.8, "ns"),
+        ("core_utilization", 0.7183, "ratio", MetricCategory.PHYSICAL, 71.83, "%"),
+        ("stdcell_area", 2.31347e-3, "mm^2", MetricCategory.AREA, 2313.47, "um^2"),
+        ("wire_length", 14.258, "mm", MetricCategory.PHYSICAL, 14258.0, "um"),
+        ("stdcell_count", 222, "count", MetricCategory.AREA, 222, "count"),
+    ]
+    for name, val, unit, cat, exp_val, exp_unit in cases:
+        obs = _make_obs(
+            name,
+            val,
+            unit,
+            category=cat,
+            stage=CanonicalStage.SYNTHESIS if name == "stdcell_count" else CanonicalStage.FINISH,
+        )
+        first, diags1 = norm.normalize_observation(obs)
+        assert diags1 == ()
+        assert first.metric.unit == exp_unit
+        if isinstance(exp_val, float):
+            assert first.metric.value == pytest.approx(exp_val, rel=1e-12, abs=1e-12)
+        else:
+            assert first.metric.value == exp_val and isinstance(first.metric.value, int)
+
+        # Raw provenance & observation attribution preserved across normalization
+        assert first.canonical_stage == obs.canonical_stage
+        assert first.report_role == obs.report_role
+        assert first.analysis_scope == obs.analysis_scope
+        assert first.corner == obs.corner
+        assert first.metric.raw_value == val
+        assert first.metric.raw_unit == unit
+
+        # Idempotent on second normalization keyed by (value, unit)
+        second, diags2 = norm.normalize_observation(first)
+        assert diags2 == ()
+        assert second == first
+
+    # Negative zero normalized deterministically
+    neg_zero = _make_obs("tns", -0.0, "ns")
+    nz_norm, _ = norm.normalize_observation(neg_zero)
+    assert nz_norm.metric.value == 0.0
+    assert math.copysign(1.0, float(nz_norm.metric.value)) > 0
+
+
+def test_lexical_token_key_disambiguation_and_float_fallback_rejection() -> None:
+    """B-04: Disambiguate duplicate nested JSON keys by exact RFC 6901 pointer; reject float guessing."""
+    catalog = MetricDefinitionRegistry()
+    norm = MetricsNormalizer(catalog)
+
+    ptr_outer = make_json_pointer("outer") + make_json_pointer("ws")
+    ptr_inner = make_json_pointer("inner") + make_json_pointer("ws")
+    lexical_map = {
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", ptr_outer): "1.00",
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", ptr_inner): "-0.0877",
+        LexicalTokenKey(_SHA_A, "reports/6_report.json", "/finish__timing__fmax__clock:core_clock"): "3.63418e+08",
+    }
+
+    obs_outer = _make_obs(
+        "wns",
+        1.0,
+        "ns",
+        raw_value=1.0,  # pre-rounded float; must use lexical_tokens via ptr_outer
+        raw_unit="ns",
+        source_file="reports/6_report.json",
+        source_key="ws",
+        source_json_pointer=ptr_outer,
+    )
+    obs_inner = _make_obs(
+        "wns",
+        -0.0877,
+        "ns",
+        raw_value=-0.0877,
+        raw_unit="ns",
+        source_file="reports/6_report.json",
+        source_key="ws",
+        source_json_pointer=ptr_inner,
+    )
+    # Give distinct observation IDs so batch lexical_half_ulps keeps both separately
+    obs_outer = MetricObservation(
+        observation_id="obs_outer_ws",
+        metric_name=obs_outer.metric_name,
+        metric=obs_outer.metric,
+        canonical_stage=obs_outer.canonical_stage,
+        report_role=obs_outer.report_role,
+        analysis_scope=obs_outer.analysis_scope,
+        corner=obs_outer.corner,
+        parser_name=obs_outer.parser_name,
+        source_json_pointer=obs_outer.source_json_pointer,
+    )
+    obs_inner = MetricObservation(
+        observation_id="obs_inner_ws",
+        metric_name=obs_inner.metric_name,
+        metric=obs_inner.metric,
+        canonical_stage=obs_inner.canonical_stage,
+        report_role=obs_inner.report_role,
+        analysis_scope=obs_inner.analysis_scope,
+        corner=obs_inner.corner,
+        parser_name=obs_inner.parser_name,
+        source_json_pointer=obs_inner.source_json_pointer,
+    )
+    obs_fmax = _make_obs(
+        "fmax_reg2reg_mhz",
+        363.418,
+        "MHz",
+        raw_value=363418000.0,
+        raw_unit="Hz",
+        source_file="reports/6_report.json",
+        source_key="finish__timing__fmax__clock:core_clock",
+        source_json_pointer="/finish__timing__fmax__clock:core_clock",
+    )
+
+    batch = norm.normalize_observations((obs_outer, obs_inner, obs_fmax), lexical_tokens=lexical_map)
+    assert batch.diagnostics == ()
+    assert batch.lexical_half_ulps["obs_outer_ws"] == pytest.approx(0.005)
+    assert batch.lexical_half_ulps["obs_inner_ws"] == pytest.approx(0.00005)
+    assert batch.lexical_half_ulps[obs_fmax.observation_id] == pytest.approx(0.0005)
+
+    # Pre-rounded float without lexical_tokens entry returns None (never str(float)!)
+    assert (
+        derive_source_half_ulp(
+            obs_outer.metric,
+            definition=catalog.get("wns"),
+            lexical_tokens=None,
+        )
+        is None
+    )
+
+    # Mismatched SHA-256, canonical path, or unmatched pointer NEVER falls back to /outer/ws
+    assert (
+        derive_source_half_ulp(
+            obs_outer.metric,
+            definition=catalog.get("wns"),
+            lexical_tokens=lexical_map,
+            canonical_source_path="reports/other_report.json",
+            source_json_pointer=ptr_outer,
+        )
+        is None
+    )
+    assert (
+        derive_source_half_ulp(
+            MetricValue(
+                name="wns",
+                category=MetricCategory.TIMING,
+                value=1.0,
+                unit="ns",
+                status=MeasurementStatus.TOOL_REPORTED,
+                stage="finish",
+                source_file="reports/6_report.json",
+                source_file_sha256=_SHA_B,
+                raw_value=1.0,
+                raw_unit="ns",
+            ),
+            definition=catalog.get("wns"),
+            lexical_tokens=lexical_map,
+            source_json_pointer=ptr_outer,
+        )
+        is None
+    )
+    assert (
+        derive_source_half_ulp(
+            obs_outer.metric,
+            definition=catalog.get("wns"),
+            lexical_tokens=lexical_map,
+            source_json_pointer="/missing/ws",
+        )
+        is None
+    )
+
+    # Trailing zeros, explicit signed string tokens, exact integers, and UNRESOLVED metrics
+    mv_str_trail = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=1.0,
+        unit="ns",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_finish.rpt",
+        raw_value="+1.000",
+        raw_unit="ns",
+    )
+    assert derive_source_half_ulp(mv_str_trail, definition=catalog.get("wns")) == pytest.approx(0.0005)
+    mv_cnt = MetricValue(
+        name="setup_violation_count",
+        category=MetricCategory.TIMING,
+        value=3,
+        unit="count",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    assert derive_source_half_ulp(mv_cnt, definition=catalog.get("setup_violation_count")) == 0.0
+    mv_skew = MetricValue(
+        name="clock_skew_setup",
+        category=MetricCategory.TIMING,
+        value=-0.01,
+        unit="ns",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_finish.rpt",
+        raw_value="-0.01",
+        raw_unit="ns",
+    )
+    assert derive_source_half_ulp(mv_skew, definition=catalog.get("clock_skew_setup")) is None
+
+
+def test_unknown_unavailable_invalid_and_adversarial_batch_preservation() -> None:
+    """Preserve unknown metrics, UNAVAILABLE/INVALID statuses, and narrow batch error handling without drops."""
+    norm = MetricsNormalizer(MetricDefinitionRegistry())
+
+    obs_unknown = _make_obs("custom_metric_x", 42.5, "custom_u", source_file="custom.rpt")
+    obs_unavail = _make_obs("wns", None, "ns", status=MeasurementStatus.UNAVAILABLE)
+    obs_invalid = _make_obs("tns", None, "ns", status=MeasurementStatus.INVALID, raw_value="bad")
+    obs_bool_bad = _make_obs("wns", True, "ns", source_file="bad_bool.json")
+    obs_bad_unit = _make_obs("total_power", 1.5, "ns", category=MetricCategory.POWER, source_file="bad_unit.json")
+    obs_nonint_float = _make_obs("stdcell_count", 12.5, "count", category=MetricCategory.AREA, source_file="bad_int.json")
+    obs_nan = _make_obs("wns", float("nan"), "ns", source_file="bad_nan.json")
+    obs_valid = _make_obs("stdcell_area", 2313.47, "um^2", category=MetricCategory.AREA, stage=CanonicalStage.SYNTHESIS)
+
+    batch = norm.normalize_observations(
+        (obs_unknown, obs_unavail, obs_invalid, obs_bool_bad, obs_bad_unit, obs_nonint_float, obs_nan, obs_valid)
+    )
+    assert len(batch.observations) == 8
+
+    # Unknown preserved verbatim + warning diagnostic
+    assert batch.observations[0] == obs_unknown
+    assert any(d.code == "NORM-UNKNOWN-METRIC-01" and d.metric_name == "custom_metric_x" for d in batch.diagnostics)
+
+    # UNAVAILABLE & INVALID preserved without mutation or silent zeros
+    assert batch.observations[1].metric.status == MeasurementStatus.UNAVAILABLE
+    assert batch.observations[1].metric.value is None
+    assert batch.observations[2].metric.status == MeasurementStatus.INVALID
+    assert batch.observations[2].metric.value is None
+
+    # Adversarial invalid items become INVALID with diagnostics, leaving batch & obs_valid intact
+    for idx in (3, 4, 5, 6):
+        assert batch.observations[idx].metric.status == MeasurementStatus.INVALID
+        assert batch.observations[idx].metric.value is None
+    assert len([d for d in batch.diagnostics if d.severity == "ERROR"]) == 4
+    assert batch.observations[7].metric.value == 2313.47
+    assert batch.observations[7].canonical_stage == CanonicalStage.SYNTHESIS
+
+
+def test_mapping_key_mismatch_permissive_vs_strict_definitions() -> None:
+    """F-11: Preserve mismatched key + warn in permissive mode; raise ValidationError in strict mode."""
+    mv_wns = MetricValue(
+        name="wns",
+        category=MetricCategory.TIMING,
+        value=-100.0,
+        unit="ps",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+    mv_unknown = MetricValue(
+        name="extra_custom",
+        category=MetricCategory.FLOW,
+        value=1,
+        unit="count",
+        status=MeasurementStatus.TOOL_REPORTED,
+        stage="finish",
+        source_file="reports/6_report.json",
+    )
+
+    permissive = MetricsNormalizer(MetricDefinitionRegistry(), strict_definitions=False)
+    res_perm = permissive.normalize_mapping({"aliased_wns": mv_wns, "extra_custom": mv_unknown})
+    assert "aliased_wns" in res_perm.metrics
+    assert res_perm.metrics["aliased_wns"].value == pytest.approx(-0.1)
+    assert res_perm.metrics["aliased_wns"].unit == "ns"
+    assert res_perm.metrics["extra_custom"] == mv_unknown
+    assert any(d.code == "NORM-KEY-MISMATCH-01" and d.dict_key == "aliased_wns" for d in res_perm.diagnostics)
+    assert any(d.code == "NORM-UNKNOWN-METRIC-01" and d.dict_key == "extra_custom" for d in res_perm.diagnostics)
+
+    strict = MetricsNormalizer(MetricDefinitionRegistry(), strict_definitions=True)
+    with pytest.raises(ValidationError, match="does not match MetricValue.name"):
+        strict.normalize_mapping({"aliased_wns": mv_wns})
+
+    # Matching key passes cleanly under strict_definitions=True and stays idempotent
+    res_strict = strict.normalize_mapping({"wns": mv_wns})
+    assert res_strict.diagnostics == ()
+    assert res_strict.metrics["wns"].value == pytest.approx(-0.1)
+    assert strict.normalize_mapping(res_strict.metrics).metrics["wns"] == res_strict.metrics["wns"]
+
+
+def test_genuine_m13c_and_m06_fixtures_normalize_idempotently_in_tmp_path(tmp_path: Path) -> None:
+    """R-02 isolation: Normalize genuine parser outputs copied into tmp_path with zero diagnostics."""
+    synth_dir = tmp_path / "m1_3c_synth"
+    signoff_dir = tmp_path / "m0_6_signoff"
+    shutil.copytree(_REPO_ROOT / "tests" / "fixtures" / "metrics" / "m1_3c_synth", synth_dir)
+    shutil.copytree(_REPO_ROOT / "tests" / "fixtures" / "metrics" / "m0_6_signoff", signoff_dir)
+
+    raw_obs: list[MetricObservation] = []
+    sources = [
+        (OrfsSynthJsonParser().parse(synth_dir / "1_synth.json", relative_to=tmp_path), CanonicalStage.SYNTHESIS, ReportRole.SYNTH_JSON, AnalysisScope.SYNTHESIS_NETLIST),
+        (YosysLogParser().parse(synth_dir / "synth_stat.txt", relative_to=tmp_path), CanonicalStage.SYNTHESIS, ReportRole.YOSYS_STAT, AnalysisScope.SYNTHESIS_NETLIST),
+        (OrfsSignoffJsonParser().parse(signoff_dir / "baseline_2p80_6_report.json", relative_to=tmp_path, clock_period_ns=2.8), CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, AnalysisScope.SIGNOFF),
+        (OpenSTAFinishParser().parse(signoff_dir / "baseline_2p80_6_finish.rpt", relative_to=tmp_path), CanonicalStage.FINISH, ReportRole.FINISH_STA_RPT, AnalysisScope.SIGNOFF),
+        (TritonRouteLogParser().parse(signoff_dir / "baseline_2p80_5_2_route.log", relative_to=tmp_path), CanonicalStage.ROUTING, ReportRole.DETAIL_ROUTE_LOG, AnalysisScope.DETAILED_ROUTE),
+    ]
+    for idx_src, (mvs, stage, role, scope) in enumerate(sources):
+        for idx_mv, mv in enumerate(mvs):
+            raw_obs.append(
+                MetricObservation(
+                    observation_id=f"{idx_src}:{idx_mv}:{mv.name}",
+                    metric_name=mv.name,
+                    metric=mv,
+                    canonical_stage=stage,
+                    report_role=role,
+                    analysis_scope=scope,
+                    corner=CornerIdentity("default", CornerKind.DEFAULT),
+                    parser_name=mv.parser_identity,
+                    source_json_pointer=make_json_pointer(mv.source_key) if role in (ReportRole.SYNTH_JSON, ReportRole.SIGNOFF_JSON) and mv.source_key else None,
+                )
+            )
+
+    norm = MetricsNormalizer(MetricDefinitionRegistry())
+    pass1 = norm.normalize_observations(raw_obs)
+    assert pass1.diagnostics == ()
+    assert len(pass1.observations) == len(raw_obs)
+
+    pass2 = norm.normalize_observations(pass1.observations)
+    assert pass2.diagnostics == ()
+    assert pass2.observations == pass1.observations
