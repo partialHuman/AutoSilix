@@ -12,6 +12,7 @@ and the accepted M1.4d.3 planning specifications (M3-P01–P05, M3-R01–R10):
 from __future__ import annotations
 
 import copy
+import itertools
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -129,13 +130,6 @@ def _canonical_supported_key(val: Any) -> tuple[int, str, Any]:
             tuple((k, _canonical_supported_key(val[k])) for k in sorted(val.keys())),
         )
     return (99, _qualname(val), "")
-
-
-def _is_supported_context_leaf_or_container(val: Any) -> bool:
-    return (
-        val is None
-        or isinstance(val, (bool, int, float, str, PurePath, Enum, list, tuple, set, frozenset, Mapping))
-    )
 
 
 def _deterministic_set_sort_key(elem: Any) -> tuple[int, str, Any]:
@@ -505,7 +499,6 @@ class MetricsValidator:
 
         all_findings: list[ValidationFinding] = []
         invalidated_ids: set[str] = set()
-        active_valid_obs: list[MetricObservation] = []
 
         # Layer 1: Schema & Domain
         for obs in observations:
@@ -514,9 +507,6 @@ class MetricsValidator:
             all_findings.extend(l1_findings)
             if l1_invalid:
                 invalidated_ids.add(obs.observation_id)
-            elif obs.metric.status not in (MeasurementStatus.UNAVAILABLE, MeasurementStatus.INVALID):
-                if defn is not None:
-                    active_valid_obs.append(obs)
 
         # Layer 2: Stage-Aware & Corner Isolation
         extraction_ctx: ExtractionContext | None = None
@@ -1067,21 +1057,24 @@ class MetricsValidator:
         findings: list[ValidationFinding] = []
         invalidated: set[str] = set()
 
-        by_report: dict[tuple[str, ReportRole, CanonicalStage, str, ScopeType], dict[str, MetricObservation]] = {}
+        by_report: dict[tuple[str, ReportRole, CanonicalStage, str, ScopeType], dict[str, list[MetricObservation]]] = {}
         for obs in observations:
             src_key = obs.metric.source_file_sha256 or obs.metric.source_file or ""
             rpt_key = (src_key, obs.report_role, obs.canonical_stage, obs.corner.name, obs.analysis_scope)
-            by_report.setdefault(rpt_key, {})[obs.metric_name] = obs
+            by_report.setdefault(rpt_key, {}).setdefault(obs.metric_name, []).append(obs)
 
         for rpt_key in sorted(
             by_report.keys(),
             key=lambda k: (k[0], k[1].value, k[2].value, k[3], k[4].value),
         ):
-            metrics = by_report[rpt_key]
+            metrics_lists = {
+                name: sorted(obs_list, key=lambda o: o.observation_id)
+                for name, obs_list in by_report[rpt_key].items()
+            }
 
             # TIM-INTRA-01
             self._check_tim_intra(
-                metrics,
+                metrics_lists,
                 half_ulps=half_ulps,
                 timing_analysis_valid=timing_analysis_valid,
                 findings=findings,
@@ -1089,32 +1082,32 @@ class MetricsValidator:
             )
 
             # PWR-INTRA-01 (non-mutating evaluation)
-            self._check_pwr_intra(metrics, findings=findings)
+            self._check_pwr_intra(metrics_lists, findings=findings, invalidated=invalidated)
 
         return findings, invalidated
 
     def _check_tim_intra(
         self,
-        metrics: Mapping[str, MetricObservation],
+        metrics: Mapping[str, list[MetricObservation]],
         *,
         half_ulps: Mapping[str, float | None],
         timing_analysis_valid: bool | None,
         findings: list[ValidationFinding],
         invalidated: set[str],
     ) -> None:
-        wns = metrics.get("wns")
-        tns = metrics.get("tns")
-        setup_cnt = metrics.get("setup_violation_count")
-        hold_wns = metrics.get("hold_wns")
-        hold_tns = metrics.get("hold_tns")
-        hold_cnt = metrics.get("hold_violation_count")
-        clk_period = metrics.get("clock_period")
-        fmax_eff = metrics.get("fmax_effective_mhz")
+        wns_list = metrics.get("wns", [])
+        tns_list = metrics.get("tns", [])
+        setup_cnt_list = metrics.get("setup_violation_count", [])
+        hold_wns_list = metrics.get("hold_wns", [])
+        hold_tns_list = metrics.get("hold_tns", [])
+        hold_cnt_list = metrics.get("hold_violation_count", [])
+        clk_period_list = metrics.get("clock_period", [])
+        fmax_eff_list = metrics.get("fmax_effective_mhz", [])
 
-        if tns is not None and wns is not None:
+        for wns, tns in itertools.product(wns_list, tns_list):
             tns_val = float(tns.metric.value)  # type: ignore[arg-type]
             wns_val = float(wns.metric.value)  # type: ignore[arg-type]
-            if wns_val < 0.0 and tns_val > wns_val + 1e-12:
+            if (wns_val >= 0.0 and tns_val < -1e-12) or (wns_val < 0.0 and tns_val > wns_val + 1e-12):
                 invalidated.add(tns.observation_id)
                 findings.append(
                     ValidationFinding(
@@ -1122,7 +1115,7 @@ class MetricsValidator:
                         layer="intra",
                         severity=ValidationSeverity.ERROR,
                         disposition=ValidationDisposition.FAILED,
-                        message=f"Inconsistent setup slack: tns ({tns_val}) > wns ({wns_val}).",
+                        message=f"Inconsistent setup slack: tns ({tns_val}) vs wns ({wns_val}).",
                         metric_names=("tns", "wns"),
                         observation_ids=(tns.observation_id, wns.observation_id),
                         context={"tns": tns_val, "wns": wns_val},
@@ -1141,10 +1134,10 @@ class MetricsValidator:
                     )
                 )
 
-        if hold_tns is not None and hold_wns is not None:
+        for hold_wns, hold_tns in itertools.product(hold_wns_list, hold_tns_list):
             htns_val = float(hold_tns.metric.value)  # type: ignore[arg-type]
             hwns_val = float(hold_wns.metric.value)  # type: ignore[arg-type]
-            if hwns_val < 0.0 and htns_val > hwns_val + 1e-12:
+            if (hwns_val >= 0.0 and htns_val < -1e-12) or (hwns_val < 0.0 and htns_val > hwns_val + 1e-12):
                 invalidated.add(hold_tns.observation_id)
                 findings.append(
                     ValidationFinding(
@@ -1152,7 +1145,7 @@ class MetricsValidator:
                         layer="intra",
                         severity=ValidationSeverity.ERROR,
                         disposition=ValidationDisposition.FAILED,
-                        message=f"Inconsistent hold slack: hold_tns ({htns_val}) > hold_wns ({hwns_val}).",
+                        message=f"Inconsistent hold slack: hold_tns ({htns_val}) vs hold_wns ({hwns_val}).",
                         metric_names=("hold_tns", "hold_wns"),
                         observation_ids=(hold_tns.observation_id, hold_wns.observation_id),
                         context={"hold_tns": htns_val, "hold_wns": hwns_val},
@@ -1171,66 +1164,65 @@ class MetricsValidator:
                     )
                 )
 
-        for slack_obs, cnt_obs, label in (
-            (wns, setup_cnt, "setup"),
-            (hold_wns, hold_cnt, "hold"),
+        for slack_list, cnt_list, label in (
+            (wns_list, setup_cnt_list, "setup"),
+            (hold_wns_list, hold_cnt_list, "hold"),
         ):
-            if slack_obs is None or cnt_obs is None:
-                continue
-            s_val = float(slack_obs.metric.value)  # type: ignore[arg-type]
-            c_val = int(cnt_obs.metric.value)  # type: ignore[arg-type]
-            h_ulp = half_ulps.get(slack_obs.observation_id)
-            contradiction = (s_val < 0.0 and c_val == 0) or (s_val >= 0.0 and c_val > 0)
-            if contradiction:
-                if h_ulp is None or abs(s_val) <= h_ulp:
+            for slack_obs, cnt_obs in itertools.product(slack_list, cnt_list):
+                s_val = float(slack_obs.metric.value)  # type: ignore[arg-type]
+                c_val = int(cnt_obs.metric.value)  # type: ignore[arg-type]
+                h_ulp = half_ulps.get(slack_obs.observation_id)
+                contradiction = (s_val < 0.0 and c_val == 0) or (s_val >= 0.0 and c_val > 0)
+                if contradiction:
+                    if h_ulp is None or abs(s_val) <= h_ulp:
+                        findings.append(
+                            ValidationFinding(
+                                code="TIM-INTRA-01",
+                                layer="intra",
+                                severity=ValidationSeverity.INFO,
+                                disposition=ValidationDisposition.SKIPPED,
+                                message=(
+                                    f"Skipped {label} slack-vs-count check: slack={s_val} within "
+                                    f"half-ULP boundary (half_ulp={h_ulp})."
+                                ),
+                                metric_names=(slack_obs.metric_name, cnt_obs.metric_name),
+                                observation_ids=(slack_obs.observation_id, cnt_obs.observation_id),
+                                tolerance_tier=ToleranceTier.ROUNDING if h_ulp is not None else None,
+                                context={"slack": s_val, "count": c_val, "half_ulp": h_ulp},
+                            )
+                        )
+                    else:
+                        invalidated.add(slack_obs.observation_id)
+                        findings.append(
+                            ValidationFinding(
+                                code="TIM-INTRA-01",
+                                layer="intra",
+                                severity=ValidationSeverity.ERROR,
+                                disposition=ValidationDisposition.FAILED,
+                                message=(
+                                    f"Unambiguous {label} slack-vs-count contradiction: "
+                                    f"slack={s_val}, count={c_val}, half_ulp={h_ulp}."
+                                ),
+                                metric_names=(slack_obs.metric_name, cnt_obs.metric_name),
+                                observation_ids=(slack_obs.observation_id, cnt_obs.observation_id),
+                                tolerance_tier=ToleranceTier.ROUNDING,
+                                context={"slack": s_val, "count": c_val, "half_ulp": h_ulp},
+                            )
+                        )
+                else:
                     findings.append(
                         ValidationFinding(
                             code="TIM-INTRA-01",
                             layer="intra",
                             severity=ValidationSeverity.INFO,
-                            disposition=ValidationDisposition.SKIPPED,
-                            message=(
-                                f"Skipped {label} slack-vs-count check: slack={s_val} within "
-                                f"half-ULP boundary (half_ulp={h_ulp})."
-                            ),
+                            disposition=ValidationDisposition.PASSED,
+                            message=f"Intra-report {label} slack-vs-count consistency passed.",
                             metric_names=(slack_obs.metric_name, cnt_obs.metric_name),
                             observation_ids=(slack_obs.observation_id, cnt_obs.observation_id),
-                            tolerance_tier=ToleranceTier.ROUNDING if h_ulp is not None else None,
-                            context={"slack": s_val, "count": c_val, "half_ulp": h_ulp},
                         )
                     )
-                else:
-                    invalidated.add(slack_obs.observation_id)
-                    findings.append(
-                        ValidationFinding(
-                            code="TIM-INTRA-01",
-                            layer="intra",
-                            severity=ValidationSeverity.ERROR,
-                            disposition=ValidationDisposition.FAILED,
-                            message=(
-                                f"Unambiguous {label} slack-vs-count contradiction: "
-                                f"slack={s_val}, count={c_val}, half_ulp={h_ulp}."
-                            ),
-                            metric_names=(slack_obs.metric_name, cnt_obs.metric_name),
-                            observation_ids=(slack_obs.observation_id, cnt_obs.observation_id),
-                            tolerance_tier=ToleranceTier.ROUNDING,
-                            context={"slack": s_val, "count": c_val, "half_ulp": h_ulp},
-                        )
-                    )
-            else:
-                findings.append(
-                    ValidationFinding(
-                        code="TIM-INTRA-01",
-                        layer="intra",
-                        severity=ValidationSeverity.INFO,
-                        disposition=ValidationDisposition.PASSED,
-                        message=f"Intra-report {label} slack-vs-count consistency passed.",
-                        metric_names=(slack_obs.metric_name, cnt_obs.metric_name),
-                        observation_ids=(slack_obs.observation_id, cnt_obs.observation_id),
-                    )
-                )
 
-        if fmax_eff is not None:
+        for fmax_eff in fmax_eff_list:
             if timing_analysis_valid is False:
                 invalidated.add(fmax_eff.observation_id)
                 findings.append(
@@ -1244,50 +1236,13 @@ class MetricsValidator:
                         observation_ids=(fmax_eff.observation_id,),
                     )
                 )
-            elif clk_period is not None and wns is not None:
-                period_val = float(clk_period.metric.value)  # type: ignore[arg-type]
-                wns_val = float(wns.metric.value)  # type: ignore[arg-type]
-                fmax_val = float(fmax_eff.metric.value)  # type: ignore[arg-type]
-                denom = period_val - min(0.0, wns_val)
-                if denom <= 0.0:
-                    invalidated.add(fmax_eff.observation_id)
-                    findings.append(
-                        ValidationFinding(
-                            code="TIM-INTRA-01",
-                            layer="intra",
-                            severity=ValidationSeverity.ERROR,
-                            disposition=ValidationDisposition.FAILED,
-                            message=f"Non-positive effective period denominator ({denom}) for fmax_effective_mhz.",
-                            metric_names=("fmax_effective_mhz", "clock_period", "wns"),
-                            observation_ids=(
-                                fmax_eff.observation_id,
-                                clk_period.observation_id,
-                                wns.observation_id,
-                            ),
-                        )
-                    )
-                else:
-                    expected_fmax = 1000.0 / denom
-                    defn = self._definitions.get("fmax_effective_mhz")
-                    tol = defn.precision_policy.calc_abs_tol if defn is not None else 1e-4
-                    if abs(fmax_val - expected_fmax) <= tol:
-                        findings.append(
-                            ValidationFinding(
-                                code="TIM-INTRA-01",
-                                layer="intra",
-                                severity=ValidationSeverity.INFO,
-                                disposition=ValidationDisposition.PASSED,
-                                message="fmax_effective_mhz matches clock_period and wns.",
-                                metric_names=("fmax_effective_mhz", "clock_period", "wns"),
-                                observation_ids=(
-                                    fmax_eff.observation_id,
-                                    clk_period.observation_id,
-                                    wns.observation_id,
-                                ),
-                                tolerance_tier=ToleranceTier.ENGINEERING,
-                            )
-                        )
-                    else:
+            elif clk_period_list and wns_list:
+                for clk_period, wns in itertools.product(clk_period_list, wns_list):
+                    period_val = float(clk_period.metric.value)  # type: ignore[arg-type]
+                    wns_val = float(wns.metric.value)  # type: ignore[arg-type]
+                    fmax_val = float(fmax_eff.metric.value)  # type: ignore[arg-type]
+                    denom = period_val - min(0.0, wns_val)
+                    if denom <= 0.0:
                         invalidated.add(fmax_eff.observation_id)
                         findings.append(
                             ValidationFinding(
@@ -1295,76 +1250,87 @@ class MetricsValidator:
                                 layer="intra",
                                 severity=ValidationSeverity.ERROR,
                                 disposition=ValidationDisposition.FAILED,
-                                message=(
-                                    f"fmax_effective_mhz={fmax_val} disagrees with expected "
-                                    f"{expected_fmax} (tol={tol})."
-                                ),
+                                message=f"Non-positive effective period denominator ({denom}) for fmax_effective_mhz.",
                                 metric_names=("fmax_effective_mhz", "clock_period", "wns"),
                                 observation_ids=(
                                     fmax_eff.observation_id,
                                     clk_period.observation_id,
                                     wns.observation_id,
                                 ),
-                                tolerance_tier=ToleranceTier.ENGINEERING,
-                                context={"reported": fmax_val, "expected": expected_fmax, "tolerance": tol},
                             )
                         )
+                    else:
+                        expected_fmax = 1000.0 / denom
+                        defn = self._definitions.get("fmax_effective_mhz")
+                        tol = defn.precision_policy.calc_abs_tol if defn is not None else 1e-4
+                        if abs(fmax_val - expected_fmax) <= tol:
+                            findings.append(
+                                ValidationFinding(
+                                    code="TIM-INTRA-01",
+                                    layer="intra",
+                                    severity=ValidationSeverity.INFO,
+                                    disposition=ValidationDisposition.PASSED,
+                                    message="fmax_effective_mhz matches clock_period and wns.",
+                                    metric_names=("fmax_effective_mhz", "clock_period", "wns"),
+                                    observation_ids=(
+                                        fmax_eff.observation_id,
+                                        clk_period.observation_id,
+                                        wns.observation_id,
+                                    ),
+                                    tolerance_tier=ToleranceTier.ENGINEERING,
+                                )
+                            )
+                        else:
+                            invalidated.add(fmax_eff.observation_id)
+                            findings.append(
+                                ValidationFinding(
+                                    code="TIM-INTRA-01",
+                                    layer="intra",
+                                    severity=ValidationSeverity.ERROR,
+                                    disposition=ValidationDisposition.FAILED,
+                                    message=(
+                                        f"fmax_effective_mhz={fmax_val} disagrees with expected "
+                                        f"{expected_fmax} (tol={tol})."
+                                    ),
+                                    metric_names=("fmax_effective_mhz", "clock_period", "wns"),
+                                    observation_ids=(
+                                        fmax_eff.observation_id,
+                                        clk_period.observation_id,
+                                        wns.observation_id,
+                                    ),
+                                    tolerance_tier=ToleranceTier.ENGINEERING,
+                                    context={"reported": fmax_val, "expected": expected_fmax, "tolerance": tol},
+                                )
+                            )
 
     def _check_pwr_intra(
         self,
-        metrics: Mapping[str, MetricObservation],
+        metrics: Mapping[str, list[MetricObservation]],
         *,
         findings: list[ValidationFinding],
+        invalidated: set[str],
     ) -> None:
-        present_obs = {k: metrics[k] for k in _POWER_COMPONENTS if k in metrics}
-        if not present_obs:
+        present_lists = {k: metrics[k] for k in _POWER_COMPONENTS if metrics.get(k)}
+        if not present_lists:
             return
 
-        # Shallow-copy MetricValue objects so _common.evaluate_power_consistency never mutates caller inputs.
-        copied_metrics: dict[str, MetricValue] = {
-            k: copy.copy(obs.metric) for k, obs in present_obs.items()
-        }
-        contexts = {
-            k: (obs.corner.name, obs.analysis_scope.value)
-            for k, obs in present_obs.items()
-        }
-        res = evaluate_power_consistency(
-            copied_metrics,
-            tolerance_mw=1e-3,
-            component_contexts=contexts,
-        )
-        obs_ids = tuple(present_obs[k].observation_id for k in sorted(present_obs.keys()))
-        names = tuple(sorted(present_obs.keys()))
-
-        if res.status == "PASSED":
-            findings.append(
-                ValidationFinding(
-                    code="PWR-INTRA-01",
-                    layer="intra",
-                    severity=ValidationSeverity.INFO,
-                    disposition=ValidationDisposition.PASSED,
-                    message=res.reason,
-                    metric_names=names,
-                    observation_ids=obs_ids,
-                    tolerance_tier=ToleranceTier.ENGINEERING,
-                    context={"delta_mw": res.delta_mw, "tolerance_mw": res.tolerance_mw},
-                )
+        if len(present_lists) < len(_POWER_COMPONENTS):
+            all_obs = [obs for comp_list in present_lists.values() for obs in comp_list]
+            copied_metrics: dict[str, MetricValue] = {
+                comp: copy.copy(present_lists[comp][0].metric)
+                for comp in sorted(present_lists.keys())
+            }
+            contexts = {
+                comp: (present_lists[comp][0].corner.name, present_lists[comp][0].analysis_scope.value)
+                for comp in sorted(present_lists.keys())
+            }
+            res = evaluate_power_consistency(
+                copied_metrics,
+                tolerance_mw=1e-3,
+                component_contexts=contexts,
             )
-        elif res.status == "FAILED":
-            findings.append(
-                ValidationFinding(
-                    code="PWR-INTRA-01",
-                    layer="intra",
-                    severity=ValidationSeverity.ERROR,
-                    disposition=ValidationDisposition.FAILED,
-                    message=res.reason,
-                    metric_names=names,
-                    observation_ids=obs_ids,
-                    tolerance_tier=ToleranceTier.ENGINEERING,
-                    context={"delta_mw": res.delta_mw, "tolerance_mw": res.tolerance_mw},
-                )
-            )
-        else:
+            obs_ids = tuple(sorted({obs.observation_id for obs in all_obs}))
+            names = tuple(sorted(present_lists.keys()))
             findings.append(
                 ValidationFinding(
                     code="PWR-INTRA-01",
@@ -1376,6 +1342,66 @@ class MetricsValidator:
                     observation_ids=obs_ids,
                 )
             )
+            return
+
+        for combo in itertools.product(*(present_lists[k] for k in _POWER_COMPONENTS)):
+            present_obs = dict(zip(_POWER_COMPONENTS, combo))
+            copied_metrics = {
+                k: copy.copy(obs.metric) for k, obs in present_obs.items()
+            }
+            contexts = {
+                k: (obs.corner.name, obs.analysis_scope.value)
+                for k, obs in present_obs.items()
+            }
+            res = evaluate_power_consistency(
+                copied_metrics,
+                tolerance_mw=1e-3,
+                component_contexts=contexts,
+            )
+            obs_ids = tuple(present_obs[k].observation_id for k in sorted(present_obs.keys()))
+            names = tuple(sorted(present_obs.keys()))
+
+            if res.status == "PASSED":
+                findings.append(
+                    ValidationFinding(
+                        code="PWR-INTRA-01",
+                        layer="intra",
+                        severity=ValidationSeverity.INFO,
+                        disposition=ValidationDisposition.PASSED,
+                        message=res.reason,
+                        metric_names=names,
+                        observation_ids=obs_ids,
+                        tolerance_tier=ToleranceTier.ENGINEERING,
+                        context={"delta_mw": res.delta_mw, "tolerance_mw": res.tolerance_mw},
+                    )
+                )
+            elif res.status == "FAILED":
+                invalidated.add(present_obs["total_power"].observation_id)
+                findings.append(
+                    ValidationFinding(
+                        code="PWR-INTRA-01",
+                        layer="intra",
+                        severity=ValidationSeverity.ERROR,
+                        disposition=ValidationDisposition.FAILED,
+                        message=res.reason,
+                        metric_names=names,
+                        observation_ids=obs_ids,
+                        tolerance_tier=ToleranceTier.ENGINEERING,
+                        context={"delta_mw": res.delta_mw, "tolerance_mw": res.tolerance_mw},
+                    )
+                )
+            else:
+                findings.append(
+                    ValidationFinding(
+                        code="PWR-INTRA-01",
+                        layer="intra",
+                        severity=ValidationSeverity.INFO,
+                        disposition=ValidationDisposition.SKIPPED,
+                        message=res.reason,
+                        metric_names=names,
+                        observation_ids=obs_ids,
+                    )
+                )
 
     def _validate_layer4_cross(
         self,
@@ -1388,163 +1414,171 @@ class MetricsValidator:
         invalidated: set[str] = set()
 
         # Cross-role comparisons (SIGNOFF_JSON vs FINISH_STA_RPT) grouped by (metric_name, corner, scope)
-        xref_groups: dict[tuple[str, str, ScopeType], dict[ReportRole, MetricObservation]] = {}
+        xref_groups: dict[tuple[str, str, ScopeType], dict[ReportRole, list[MetricObservation]]] = {}
         for obs in observations:
             if obs.report_role in (ReportRole.SIGNOFF_JSON, ReportRole.FINISH_STA_RPT):
                 key = (obs.metric_name, obs.corner.name, obs.analysis_scope)
-                xref_groups.setdefault(key, {})[obs.report_role] = obs
+                xref_groups.setdefault(key, {}).setdefault(obs.report_role, []).append(obs)
 
         for key in sorted(xref_groups.keys(), key=lambda k: (k[0], k[1], k[2].value)):
             metric_name, _, _ = key
             roles_map = xref_groups[key]
             if ReportRole.SIGNOFF_JSON not in roles_map or ReportRole.FINISH_STA_RPT not in roles_map:
                 continue
-            obs_a = roles_map[ReportRole.SIGNOFF_JSON]
-            obs_b = roles_map[ReportRole.FINISH_STA_RPT]
-            obs_ids = (obs_a.observation_id, obs_b.observation_id)
-            names = (metric_name,)
+            signoff_list = sorted(roles_map[ReportRole.SIGNOFF_JSON], key=lambda o: o.observation_id)
+            sta_list = sorted(roles_map[ReportRole.FINISH_STA_RPT], key=lambda o: o.observation_id)
 
-            if metric_name == "clock_skew_setup":
-                findings.append(
-                    ValidationFinding(
-                        code="TIM-XREF-01",
-                        layer="cross",
-                        severity=ValidationSeverity.INFO,
-                        disposition=ValidationDisposition.SKIPPED,
-                        message="Skipped cross-role clock_skew_setup comparison per OD-01.",
-                        metric_names=names,
-                        observation_ids=obs_ids,
-                        context={"od_ref": "OD-01"},
+            for obs_a, obs_b in itertools.product(signoff_list, sta_list):
+                obs_ids = (obs_a.observation_id, obs_b.observation_id)
+                names = (metric_name,)
+
+                if metric_name == "clock_skew_setup":
+                    findings.append(
+                        ValidationFinding(
+                            code="TIM-XREF-01",
+                            layer="cross",
+                            severity=ValidationSeverity.INFO,
+                            disposition=ValidationDisposition.SKIPPED,
+                            message="Skipped cross-role clock_skew_setup comparison per OD-01.",
+                            metric_names=names,
+                            observation_ids=obs_ids,
+                            context={"od_ref": "OD-01"},
+                        )
                     )
-                )
-                continue
+                    continue
 
-            if metric_name in _OPENSTA_COUNT_METRICS:
-                if orfs_provenance == OrfsProvenanceStatus.VERIFIED_MATCH:
-                    val_a = int(obs_a.metric.value)  # type: ignore[arg-type]
-                    val_b = int(obs_b.metric.value)  # type: ignore[arg-type]
-                    if val_a == val_b:
+                if metric_name in _OPENSTA_COUNT_METRICS:
+                    if orfs_provenance == OrfsProvenanceStatus.VERIFIED_MATCH:
+                        val_a = int(obs_a.metric.value)  # type: ignore[arg-type]
+                        val_b = int(obs_b.metric.value)  # type: ignore[arg-type]
+                        if val_a == val_b:
+                            findings.append(
+                                ValidationFinding(
+                                    code="TIM-XREF-CNT-01",
+                                    layer="cross",
+                                    severity=ValidationSeverity.INFO,
+                                    disposition=ValidationDisposition.PASSED,
+                                    message=f"Scoped OpenSTA count '{metric_name}' matched ({val_a}).",
+                                    metric_names=names,
+                                    observation_ids=obs_ids,
+                                )
+                            )
+                        else:
+                            invalidated.update(obs_ids)
+                            findings.append(
+                                ValidationFinding(
+                                    code="TIM-XREF-CNT-01",
+                                    layer="cross",
+                                    severity=ValidationSeverity.ERROR,
+                                    disposition=ValidationDisposition.FAILED,
+                                    message=(
+                                        f"Scoped OpenSTA count '{metric_name}' mismatch under VERIFIED_MATCH: "
+                                        f"{val_a} != {val_b}."
+                                    ),
+                                    metric_names=names,
+                                    observation_ids=obs_ids,
+                                    context={"signoff_json": val_a, "finish_sta_rpt": val_b},
+                                )
+                            )
+                    else:
                         findings.append(
                             ValidationFinding(
                                 code="TIM-XREF-CNT-01",
                                 layer="cross",
                                 severity=ValidationSeverity.INFO,
-                                disposition=ValidationDisposition.PASSED,
-                                message=f"Scoped OpenSTA count '{metric_name}' matched ({val_a}).",
-                                metric_names=names,
-                                observation_ids=obs_ids,
-                            )
-                        )
-                    else:
-                        invalidated.update(obs_ids)
-                        findings.append(
-                            ValidationFinding(
-                                code="TIM-XREF-CNT-01",
-                                layer="cross",
-                                severity=ValidationSeverity.ERROR,
-                                disposition=ValidationDisposition.FAILED,
+                                disposition=ValidationDisposition.SKIPPED,
                                 message=(
-                                    f"Scoped OpenSTA count '{metric_name}' mismatch under VERIFIED_MATCH: "
-                                    f"{val_a} != {val_b}."
+                                    f"Skipped OpenSTA count equivalence for '{metric_name}': "
+                                    f"orfs_provenance={orfs_provenance.value}."
                                 ),
                                 metric_names=names,
                                 observation_ids=obs_ids,
-                                context={"signoff_json": val_a, "finish_sta_rpt": val_b},
+                                context={"orfs_provenance": orfs_provenance.value},
                             )
                         )
-                else:
+                    continue
+
+                # Continuous TIM-XREF-01 (B-03 / B-04 / M3-P05)
+                h_a = half_ulps.get(obs_a.observation_id)
+                h_b = half_ulps.get(obs_b.observation_id)
+                if h_a is None or h_b is None:
                     findings.append(
                         ValidationFinding(
-                            code="TIM-XREF-CNT-01",
+                            code="TIM-XREF-01",
                             layer="cross",
                             severity=ValidationSeverity.INFO,
                             disposition=ValidationDisposition.SKIPPED,
                             message=(
-                                f"Skipped OpenSTA count equivalence for '{metric_name}': "
-                                f"orfs_provenance={orfs_provenance.value}."
+                                f"Skipped TIM-XREF-01 for '{metric_name}': missing lexical half-ULP "
+                                "(no ENGINEERING fallback)."
                             ),
                             metric_names=names,
                             observation_ids=obs_ids,
-                            context={"orfs_provenance": orfs_provenance.value},
+                            context={"half_ulp_a": h_a, "half_ulp_b": h_b},
                         )
                     )
-                continue
+                    continue
 
-            # Continuous TIM-XREF-01 (B-03 / B-04 / M3-P05)
-            h_a = half_ulps.get(obs_a.observation_id)
-            h_b = half_ulps.get(obs_b.observation_id)
-            if h_a is None or h_b is None:
-                findings.append(
-                    ValidationFinding(
-                        code="TIM-XREF-01",
-                        layer="cross",
-                        severity=ValidationSeverity.INFO,
-                        disposition=ValidationDisposition.SKIPPED,
-                        message=(
-                            f"Skipped TIM-XREF-01 for '{metric_name}': missing lexical half-ULP "
-                            "(no ENGINEERING fallback)."
-                        ),
-                        metric_names=names,
-                        observation_ids=obs_ids,
-                        context={"half_ulp_a": h_a, "half_ulp_b": h_b},
-                    )
-                )
-                continue
+                defn = self._definitions.get(metric_name)
+                calc_abs_tol = defn.precision_policy.calc_abs_tol if defn is not None else 1e-4
+                allowed_diff = h_a + h_b + calc_abs_tol
+                val_a_f = float(obs_a.metric.value)  # type: ignore[arg-type]
+                val_b_f = float(obs_b.metric.value)  # type: ignore[arg-type]
+                diff = abs(val_a_f - val_b_f)
 
-            defn = self._definitions.get(metric_name)
-            calc_abs_tol = defn.precision_policy.calc_abs_tol if defn is not None else 1e-4
-            allowed_diff = h_a + h_b + calc_abs_tol
-            val_a_f = float(obs_a.metric.value)  # type: ignore[arg-type]
-            val_b_f = float(obs_b.metric.value)  # type: ignore[arg-type]
-            diff = abs(val_a_f - val_b_f)
-
-            if diff <= allowed_diff:
-                findings.append(
-                    ValidationFinding(
-                        code="TIM-XREF-01",
-                        layer="cross",
-                        severity=ValidationSeverity.INFO,
-                        disposition=ValidationDisposition.PASSED,
-                        message=(
-                            f"TIM-XREF-01 passed for '{metric_name}': "
-                            f"|{val_a_f} - {val_b_f}| = {diff} <= {allowed_diff}."
-                        ),
-                        metric_names=names,
-                        observation_ids=obs_ids,
-                        tolerance_tier=ToleranceTier.ROUNDING,
-                        context={"diff": diff, "allowed_diff": allowed_diff},
+                if diff <= allowed_diff:
+                    findings.append(
+                        ValidationFinding(
+                            code="TIM-XREF-01",
+                            layer="cross",
+                            severity=ValidationSeverity.INFO,
+                            disposition=ValidationDisposition.PASSED,
+                            message=(
+                                f"TIM-XREF-01 passed for '{metric_name}': "
+                                f"|{val_a_f} - {val_b_f}| = {diff} <= {allowed_diff}."
+                            ),
+                            metric_names=names,
+                            observation_ids=obs_ids,
+                            tolerance_tier=ToleranceTier.ROUNDING,
+                            context={"diff": diff, "allowed_diff": allowed_diff},
+                        )
                     )
-                )
-            else:
-                invalidated.update(obs_ids)
-                findings.append(
-                    ValidationFinding(
-                        code="TIM-XREF-01",
-                        layer="cross",
-                        severity=ValidationSeverity.ERROR,
-                        disposition=ValidationDisposition.FAILED,
-                        message=(
-                            f"TIM-XREF-01 failed for '{metric_name}': "
-                            f"|{val_a_f} - {val_b_f}| = {diff} > {allowed_diff}."
-                        ),
-                        metric_names=names,
-                        observation_ids=obs_ids,
-                        tolerance_tier=ToleranceTier.ROUNDING,
-                        context={"diff": diff, "allowed_diff": allowed_diff},
+                else:
+                    invalidated.update(obs_ids)
+                    findings.append(
+                        ValidationFinding(
+                            code="TIM-XREF-01",
+                            layer="cross",
+                            severity=ValidationSeverity.ERROR,
+                            disposition=ValidationDisposition.FAILED,
+                            message=(
+                                f"TIM-XREF-01 failed for '{metric_name}': "
+                                f"|{val_a_f} - {val_b_f}| = {diff} > {allowed_diff}."
+                            ),
+                            metric_names=names,
+                            observation_ids=obs_ids,
+                            tolerance_tier=ToleranceTier.ROUNDING,
+                            context={"diff": diff, "allowed_diff": allowed_diff},
+                        )
                     )
-                )
 
         # XM-AREA-01 & XM-BUF-01 grouped by (canonical_stage, corner.name, analysis_scope)
-        ctx_groups: dict[tuple[CanonicalStage, str, ScopeType], dict[str, MetricObservation]] = {}
+        ctx_groups: dict[tuple[CanonicalStage, str, ScopeType], dict[str, list[MetricObservation]]] = {}
         for obs in observations:
             gkey = (obs.canonical_stage, obs.corner.name, obs.analysis_scope)
-            ctx_groups.setdefault(gkey, {})[obs.metric_name] = obs
+            ctx_groups.setdefault(gkey, {}).setdefault(obs.metric_name, []).append(obs)
 
         for gkey in sorted(ctx_groups.keys(), key=lambda k: (k[0].value, k[1], k[2].value)):
-            gmap = ctx_groups[gkey]
+            gmap = {
+                name: sorted(obs_list, key=lambda o: o.observation_id)
+                for name, obs_list in ctx_groups[gkey].items()
+            }
 
             # OD-02: skip instance_area vs stdcell_area
-            if "instance_area" in gmap and "stdcell_area" in gmap:
+            for inst_obs, std_obs in itertools.product(
+                gmap.get("instance_area", []),
+                gmap.get("stdcell_area", []),
+            ):
                 findings.append(
                     ValidationFinding(
                         code="XM-AREA-01",
@@ -1553,19 +1587,17 @@ class MetricsValidator:
                         disposition=ValidationDisposition.SKIPPED,
                         message="Skipped instance_area vs stdcell_area comparison per OD-02.",
                         metric_names=("instance_area", "stdcell_area"),
-                        observation_ids=(
-                            gmap["instance_area"].observation_id,
-                            gmap["stdcell_area"].observation_id,
-                        ),
+                        observation_ids=(inst_obs.observation_id, std_obs.observation_id),
                         context={"od_ref": "OD-02"},
                     )
                 )
 
             # sequential_cell_count + combinational_cell_count == stdcell_count
-            if all(k in gmap for k in ("sequential_cell_count", "combinational_cell_count", "stdcell_count")):
-                seq_obs = gmap["sequential_cell_count"]
-                comb_obs = gmap["combinational_cell_count"]
-                std_obs = gmap["stdcell_count"]
+            for seq_obs, comb_obs, std_obs in itertools.product(
+                gmap.get("sequential_cell_count", []),
+                gmap.get("combinational_cell_count", []),
+                gmap.get("stdcell_count", []),
+            ):
                 seq_c = int(seq_obs.metric.value)  # type: ignore[arg-type]
                 comb_c = int(comb_obs.metric.value)  # type: ignore[arg-type]
                 std_c = int(std_obs.metric.value)  # type: ignore[arg-type]
@@ -1598,9 +1630,10 @@ class MetricsValidator:
                     )
 
             # XM-BUF-01: buffer_cell_count <= stdcell_count
-            if "buffer_cell_count" in gmap and "stdcell_count" in gmap:
-                buf_c_obs = gmap["buffer_cell_count"]
-                std_c_obs = gmap["stdcell_count"]
+            for buf_c_obs, std_c_obs in itertools.product(
+                gmap.get("buffer_cell_count", []),
+                gmap.get("stdcell_count", []),
+            ):
                 buf_c = int(buf_c_obs.metric.value)  # type: ignore[arg-type]
                 std_c = int(std_c_obs.metric.value)  # type: ignore[arg-type]
                 obs_ids = (buf_c_obs.observation_id, std_c_obs.observation_id)
@@ -1631,13 +1664,14 @@ class MetricsValidator:
                         )
                     )
 
-            # XM-BUF-01: buffer_cell_area <= stdcell_area + calc_abs_tol
-            if "buffer_cell_area" in gmap and "stdcell_area" in gmap:
-                buf_a_obs = gmap["buffer_cell_area"]
-                std_a_obs = gmap["stdcell_area"]
+            # XM-BUF-01: buffer_area <= stdcell_area + calc_abs_tol
+            for buf_a_obs, std_a_obs in itertools.product(
+                gmap.get("buffer_area", []),
+                gmap.get("stdcell_area", []),
+            ):
                 buf_a = float(buf_a_obs.metric.value)  # type: ignore[arg-type]
                 std_a = float(std_a_obs.metric.value)  # type: ignore[arg-type]
-                defn_buf = self._definitions.get("buffer_cell_area")
+                defn_buf = self._definitions.get("buffer_area")
                 tol = defn_buf.precision_policy.calc_abs_tol if defn_buf is not None else 1e-4
                 obs_ids = (buf_a_obs.observation_id, std_a_obs.observation_id)
                 if buf_a <= std_a + tol:
@@ -1647,8 +1681,8 @@ class MetricsValidator:
                             layer="cross",
                             severity=ValidationSeverity.INFO,
                             disposition=ValidationDisposition.PASSED,
-                            message=f"buffer_cell_area ({buf_a}) <= stdcell_area ({std_a}) + {tol}.",
-                            metric_names=("buffer_cell_area", "stdcell_area"),
+                            message=f"buffer_area ({buf_a}) <= stdcell_area ({std_a}) + {tol}.",
+                            metric_names=("buffer_area", "stdcell_area"),
                             observation_ids=obs_ids,
                             tolerance_tier=ToleranceTier.ENGINEERING,
                         )
@@ -1661,11 +1695,11 @@ class MetricsValidator:
                             layer="cross",
                             severity=ValidationSeverity.ERROR,
                             disposition=ValidationDisposition.FAILED,
-                            message=f"buffer_cell_area ({buf_a}) exceeds stdcell_area ({std_a}) + {tol}.",
-                            metric_names=("buffer_cell_area", "stdcell_area"),
+                            message=f"buffer_area ({buf_a}) exceeds stdcell_area ({std_a}) + {tol}.",
+                            metric_names=("buffer_area", "stdcell_area"),
                             observation_ids=obs_ids,
                             tolerance_tier=ToleranceTier.ENGINEERING,
-                            context={"buffer_cell_area": buf_a, "stdcell_area": std_a, "tolerance": tol},
+                            context={"buffer_area": buf_a, "stdcell_area": std_a, "tolerance": tol},
                         )
                     )
 

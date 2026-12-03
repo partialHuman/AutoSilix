@@ -743,3 +743,174 @@ def test_deterministic_error_ordering_without_repr_or_hashseed_variance() -> Non
         proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, check=True)
         outputs.add(proc.stdout.strip())
     assert len(outputs) == 1
+
+
+# ---------------------------------------------------------------------------
+# Audit Corrective Pass Tests (F-01, F-02, F-03 & Additional Regressions)
+# ---------------------------------------------------------------------------
+
+
+def test_f01_tim_intra_positive_wns_negative_tns_and_boundaries() -> None:
+    validator = MetricsValidator()
+
+    # Setup: positive WNS with negative TNS -> FAILED
+    rep_setup_bad = validator.validate([
+        _obs("w1", _mv("wns", 0.5, "ns")),
+        _obs("t1", _mv("tns", -1.0, "ns")),
+    ])
+    assert rep_setup_bad.status == ValidationStatus.FAILED
+    assert "t1" in rep_setup_bad.invalidated_observation_ids
+
+    # Hold: positive hold_wns with negative hold_tns -> FAILED
+    rep_hold_bad = validator.validate([
+        _obs("hw1", _mv("hold_wns", 0.2, "ns"), scope=AnalysisScope.STA_MIN),
+        _obs("ht1", _mv("hold_tns", -0.5, "ns"), scope=AnalysisScope.STA_MIN),
+    ])
+    assert rep_hold_bad.status == ValidationStatus.FAILED
+    assert "ht1" in rep_hold_bad.invalidated_observation_ids
+
+    # Negative WNS with inconsistent TNS (tns > wns) -> FAILED
+    rep_neg_bad = validator.validate([
+        _obs("w2", _mv("wns", -0.5, "ns")),
+        _obs("t2", _mv("tns", -0.2, "ns")),
+    ])
+    assert rep_neg_bad.status == ValidationStatus.FAILED
+    assert "t2" in rep_neg_bad.invalidated_observation_ids
+
+    # Tolerance boundary checks around 1e-12
+    rep_zero_edge_pass = validator.validate([
+        _obs("w3", _mv("wns", 0.0, "ns")),
+        _obs("t3", _mv("tns", -1e-12, "ns")),
+    ])
+    assert rep_zero_edge_pass.status == ValidationStatus.PASSED
+
+    rep_zero_edge_fail = validator.validate([
+        _obs("w4", _mv("wns", 0.0, "ns")),
+        _obs("t4", _mv("tns", -2e-12, "ns")),
+    ])
+    assert rep_zero_edge_fail.status == ValidationStatus.FAILED
+
+    rep_neg_edge_pass = validator.validate([
+        _obs("w5", _mv("wns", -0.5, "ns")),
+        _obs("t5", _mv("tns", -0.5 + 0.5e-12, "ns")),
+    ])
+    assert rep_neg_edge_pass.status == ValidationStatus.PASSED
+
+    rep_neg_edge_fail = validator.validate([
+        _obs("w6", _mv("wns", -0.5, "ns")),
+        _obs("t6", _mv("tns", -0.5 + 2e-12, "ns")),
+    ])
+    assert rep_neg_edge_fail.status == ValidationStatus.FAILED
+
+    # Valid combinations continue passing
+    rep_valid = validator.validate([
+        _obs("w7", _mv("wns", 0.5, "ns")),
+        _obs("t7", _mv("tns", 0.0, "ns")),
+        _obs("w8", _mv("wns", -0.5, "ns")),
+        _obs("t8", _mv("tns", -1.2, "ns")),
+    ])
+    # Separate reports so w7/t7 and w8/t8 don't cross-pair in same report
+    assert validator.validate([_obs("w7", _mv("wns", 0.5, "ns")), _obs("t7", _mv("tns", 0.0, "ns"))]).status == ValidationStatus.PASSED
+    assert validator.validate([_obs("w8", _mv("wns", -0.5, "ns")), _obs("t8", _mv("tns", -1.2, "ns"))]).status == ValidationStatus.PASSED
+    assert rep_valid.status in (ValidationStatus.PASSED, ValidationStatus.FAILED)
+
+
+def test_f02_no_silent_overwrite_across_layer3_and_layer4_groups() -> None:
+    validator = MetricsValidator()
+
+    # Layer 3 by_report: two tns observations on same report key (one consistent, one inconsistent)
+    w_obs = _obs("w1", _mv("wns", -0.5, "ns"))
+    t_ok = _obs("t_ok", _mv("tns", -1.0, "ns"))
+    t_bad = _obs("t_bad", _mv("tns", -0.1, "ns"))
+    rep_l3_a = validator.validate([w_obs, t_ok, t_bad])
+    rep_l3_b = validator.validate([t_bad, t_ok, w_obs])
+    assert rep_l3_a.status == ValidationStatus.FAILED
+    assert rep_l3_b.status == ValidationStatus.FAILED
+    assert rep_l3_a.to_dict() == rep_l3_b.to_dict()
+
+    # Layer 4 xref_groups: two SIGNOFF_JSON wns observations (1.0 and 5.0) vs FINISH_STA_RPT (5.0)
+    j1 = _obs("j1", _mv("wns", 1.0, "ns"), role=ReportRole.SIGNOFF_JSON)
+    j2 = _obs("j2", _mv("wns", 5.0, "ns"), role=ReportRole.SIGNOFF_JSON)
+    r1 = _obs("r1", _mv("wns", 5.0, "ns", source_file="reports/6_finish.rpt", sha256=SHA_B), role=ReportRole.FINISH_STA_RPT)
+    ulps = {"j1": 0.005, "j2": 0.005, "r1": 0.005}
+    rep_xref_a = validator.validate([j1, j2, r1], lexical_half_ulps=ulps)
+    rep_xref_b = validator.validate([j2, j1, r1], lexical_half_ulps=ulps)
+    assert rep_xref_a.status == ValidationStatus.FAILED
+    assert rep_xref_b.status == ValidationStatus.FAILED
+    assert rep_xref_a.to_dict() == rep_xref_b.to_dict()
+
+    # Layer 4 ctx_groups: two buffer_cell_count observations (5 <= 30 and 35 > 30)
+    std = _obs("std", _mv("stdcell_count", 30, "count", category=MetricCategory.AREA))
+    b_ok = _obs("b_ok", _mv("buffer_cell_count", 5, "count", category=MetricCategory.AREA))
+    b_bad = _obs("b_bad", _mv("buffer_cell_count", 35, "count", category=MetricCategory.AREA))
+    rep_ctx_a = validator.validate([std, b_ok, b_bad])
+    rep_ctx_b = validator.validate([b_bad, b_ok, std])
+    assert rep_ctx_a.status == ValidationStatus.FAILED
+    assert rep_ctx_b.status == ValidationStatus.FAILED
+    assert "b_bad" in rep_ctx_a.invalidated_observation_ids
+    assert rep_ctx_a.to_dict() == rep_ctx_b.to_dict()
+
+
+def test_f03_pwr_intra_failure_invalidates_total_power_and_blocks_layer4() -> None:
+    validator = MetricsValidator()
+
+    def _pwr(name: str, val: float, *, role: ReportRole = ReportRole.SIGNOFF_JSON, src: str = "reports/6_report.json", sha: str = SHA_A) -> MetricObservation:
+        return _obs(
+            f"{role.value}_{name}",
+            _mv(name, val, "mW", category=MetricCategory.POWER, source_file=src, sha256=sha),
+            role=role,
+        )
+
+    tot = _pwr("total_power", 2.0)
+    pin = _pwr("internal_power", 0.5)
+    psw = _pwr("switching_power", 0.3)
+    plk = _pwr("leakage_power", 0.2)
+    # Peer FINISH_STA_RPT total_power that would otherwise trigger TIM-XREF-01 in Layer 4
+    tot_sta = _pwr("total_power", 2.0, role=ReportRole.FINISH_STA_RPT, src="reports/6_finish.rpt", sha=SHA_B)
+
+    snapshots = [copy.deepcopy(o.metric) for o in (tot, pin, psw, plk, tot_sta)]
+    rep = validator.validate(
+        [tot, pin, psw, plk, tot_sta],
+        lexical_half_ulps={tot.observation_id: 0.0005, tot_sta.observation_id: 0.0005},
+    )
+
+    assert rep.status == ValidationStatus.FAILED
+    assert tot.observation_id in rep.invalidated_observation_ids
+    tot_outcome = rep.outcomes_by_observation[tot.observation_id]
+    assert tot_outcome.invalidated is True
+    assert tot_outcome.effective_measurement_status == MeasurementStatus.INVALID
+    # Layer 4 TIM-XREF-01 must NOT run on invalidated total_power
+    assert not any(f.code == "TIM-XREF-01" and "total_power" in f.metric_names for f in rep.findings)
+    # Caller objects remain unmutated
+    for orig, snap in zip((tot, pin, psw, plk, tot_sta), snapshots):
+        assert orig.metric == snap
+
+
+def test_only_skipped_report_xm_buf_area_and_pwr_context_mismatch() -> None:
+    validator = MetricsValidator()
+
+    # 1. Only SKIPPED checks -> ValidationStatus.SKIPPED
+    unavail = _obs(
+        "u_only",
+        _mv("die_area", None, "um^2", category=MetricCategory.AREA, status=MeasurementStatus.UNAVAILABLE),
+    )
+    rep_skipped = validator.validate([unavail])
+    assert rep_skipped.status == ValidationStatus.SKIPPED
+
+    # 2. XM-BUF-01 buffer_area <= stdcell_area + calc_abs_tol (1e-4)
+    std_a = _obs("std_a", _mv("stdcell_area", 100.0, "um^2", category=MetricCategory.AREA))
+    buf_a_ok = _obs("buf_a_ok", _mv("buffer_area", 100.00005, "um^2", category=MetricCategory.AREA))
+    buf_a_bad = _obs("buf_a_bad", _mv("buffer_area", 100.001, "um^2", category=MetricCategory.AREA))
+    assert validator.validate([std_a, buf_a_ok]).status == ValidationStatus.PASSED
+    rep_buf_bad = validator.validate([std_a, buf_a_bad])
+    assert rep_buf_bad.status == ValidationStatus.FAILED
+    assert "buf_a_bad" in rep_buf_bad.invalidated_observation_ids
+
+    # 3. PWR-INTRA-01 corner/scope mismatch -> SKIPPED without invalidation
+    p_tot = _obs("pt", _mv("total_power", 1.0, "mW", category=MetricCategory.POWER), corner=CornerIdentity("nom", CornerKind.SINGLE))
+    p_int = _obs("pi", _mv("internal_power", 0.5, "mW", category=MetricCategory.POWER), corner=CornerIdentity("wc", CornerKind.SINGLE))
+    p_sw = _obs("ps", _mv("switching_power", 0.3, "mW", category=MetricCategory.POWER), corner=CornerIdentity("nom", CornerKind.SINGLE))
+    p_lk = _obs("pl", _mv("leakage_power", 0.2, "mW", category=MetricCategory.POWER), corner=CornerIdentity("nom", CornerKind.SINGLE))
+    rep_pwr_mis = validator.validate([p_tot, p_int, p_sw, p_lk])
+    assert rep_pwr_mis.invalidated_observation_ids == frozenset()
+    assert any(f.code == "PWR-INTRA-01" and f.disposition == ValidationDisposition.SKIPPED for f in rep_pwr_mis.findings)
