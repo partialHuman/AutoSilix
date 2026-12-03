@@ -1,11 +1,12 @@
 # AutoSilix M1.4d.2 Numerical Precision Policy Addendum
 
 - **Document Identifier**: `M1_4D_2_NUMERICAL_PRECISION_POLICY_ADDENDUM.md`
-- **Document Version**: `Rev 1.1`
-- **Date**: `2026-11-28`
-- **Status**: **DOCUMENTATION ADDENDUM — PENDING DESIGN-OWNER ACCEPTANCE & INDEPENDENT CLOSURE REVIEW**
+- **Document Version**: `Rev 1.3`
+- **Date**: `2026-12-03`
+- **Status**: **DESIGN-OWNER POLICY APPROVED (`NDR-01-A–D`: OPTION A, `2026-12-02`) — PENDING INDEPENDENT M1.4d.2 CLOSURE VERIFICATION**
 - **Applies To**: Milestone `M1.4d.2` (`MetricsNormalizer` and lexical precision resolver)
 - **Implementation HEAD Referenced**: `f5c1ba24857617fb45df5d637058a1273fd11232`
+- **Policy Decision Record**: [NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md) (`Rev 1.5`, approved `2026-12-02`)
 - **Governing Baselines**:
   - [M1_4D_DESIGN_SPECIFICATION.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/M1_4D_DESIGN_SPECIFICATION.md) (`Rev 2.7`)
   - [M1_4D_IMPLEMENTATION_PLAN.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/M1_4D_IMPLEMENTATION_PLAN.md) (`Rev 1.2`)
@@ -20,9 +21,11 @@
 |---|---|---|
 | **Rev 1.0** | 2026-11-28 | Initial M1.4d.2 numerical precision policy addendum documenting `derive_source_half_ulp()` at HEAD `f5c1ba24857617fb45df5d637058a1273fd11232` (initial documentation commit `a63a894ab54dd6a9679b65bc627126e48d451db9`). *(Section C & F classifications refined in `Rev 1.1` for DC1-F01.)* |
 | **Rev 1.1** | 2026-11-28 | **DC1-F01 correction**: Separated Sections C and F cleanly into explicit classification buckets (`Normal finite result`, `Accepted subnormal`, `Subnormal precision rejection`, `Zero underflow`, `Exponent-bound rejection`, `Overflow / non-finite fallback`, and `Invalid or unresolved lexical precision`), accurately distinguishing pre-conversion exponent-bound rejections (`1e-500`, `1e500`, `1e308 s`, `0.<400 zeros>1`), zero underflow after passing exponent bounds (`1e-325 ns`, `1e-335 s`), and representable-yet-rejected subnormal conversions exceeding `rel_error > 1e-9` (`1e-322 ns`, `1e-320 ps`). Preserved authority boundaries, implementation-pending approvals, and historical CP3 test status without modifying code or re-running the suite. |
+| **Rev 1.2** | 2026-12-02 | **NDR-01 sign-off status update**: Updated policy approval status to reflect explicit design-owner approval of `Option A` for `NDR-01-A` through `NDR-01-D` on `2026-12-02` ([NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md), `Rev 1.4`). Preserved all technical policy, CP3 implementation details, and historical verification records unchanged, while keeping independent M1.4d.2 closure verification distinct from design-owner policy approval. |
+| **Rev 1.3** | 2026-12-03 | **F-03 cross-reference synchronization**: Synchronized current references to `NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md` from `Rev 1.4` to `Rev 1.5` (Header, Documentation Scope & Closure Distinction, Section D.2, and Section H.2 criterion 2), while preserving historical `Rev 1.0–Rev 1.2` records and all approved Option A policies unchanged. |
 
 > [!IMPORTANT]
-> **Documentation Scope & Non-Acceptance Notice**: This addendum records the numerical precision rules implemented in [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py#L169-L276) at HEAD `f5c1ba24857617fb45df5d637058a1273fd11232`. It **supplements**, and does **not** silently modify or replace, `Rev 2.7` or `Rev 1.2`. Authoring this document does **not** constitute independent review or closure acceptance. Several quantitative safeguards documented here (notably the subnormal `1e-9` relative-error threshold, `len(exp_digits) > 6` exponent cap, and combined base-10 exponent bounds) are implementation-level numerical policies introduced during CP1–CP3 remediation and remain **pending explicit design-owner approval**.
+> **Documentation Scope & Closure Distinction**: This addendum records the numerical precision rules implemented in [`derive_source_half_ulp()`](file:///c:/Users/User/Documents/Projects/AutoSilix/src/autosilix/metrics/normalizer.py#L169-L276) at HEAD `f5c1ba24857617fb45df5d637058a1273fd11232`. It **supplements**, and does **not** silently modify or replace, `Rev 2.7` or `Rev 1.2`. On `2026-12-02`, the design owner explicitly approved **Option A** for all four implementation-level policies (`NDR-01-A` through `NDR-01-D`) in `NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md` (`Rev 1.5`). Design-owner policy approval does **not** by itself constitute independent M1.4d.2 closure verification, which still requires independent verification of the complete acceptance evidence and repository state.
 
 ---
 
@@ -46,8 +49,8 @@ Across three corrective passes (**CP1–CP3**) culminating at commit `f5c1ba2485
 | `PrecisionSource.EXACT_INTEGER -> 0.0` and `PrecisionSource.UNRESOLVED -> None` | `Rev 2.7` §6, `definitions.py` | Approved baseline |
 | Strict rejection of unknown metrics when `strict_definitions=True` (`CP1` F-02) | `Rev 1.2` M1.4d.2 strict policy | Implemented in CP1; verify in review |
 | Decimal-space intermediate evaluation for `(0.5 * factor) * 10**net_exp` (`CP2`) | Implementation remediation (`CP2` CP1-F01) | Technical mitigation; pending closure review |
-| Subnormal binary64 acceptance gated by relative error `<= Decimal("1e-9")` (`CP3`) | **Implementation-level policy (NOT in Rev 2.7 / Rev 1.2)** | **Pending explicit design-owner approval** |
-| Exponent digit guard `len(exp_digits) > 6` and combined exponent bounds `[min_10_exp - 20, max_10_exp + 2]` | **Implementation-level policy (NOT in Rev 2.7 / Rev 1.2)** | **Pending explicit design-owner approval** |
+| Subnormal binary64 acceptance gated by relative error `<= Decimal("1e-9")` (`CP3`) | Implementation-level policy (`NDR-01-A`, `NDR-01-B`; NOT in `Rev 2.7` / `Rev 1.2`) | **Approved — Option A (`2026-12-02` via `NDR-01`)** |
+| Exponent digit guard `len(exp_digits) > 6` and combined exponent bounds `[min_10_exp - 20, max_10_exp + 2]` | Implementation-level policy (`NDR-01-C`, `NDR-01-D`; NOT in `Rev 2.7` / `Rev 1.2`) | **Approved — Option A (`2026-12-02` via `NDR-01`)** |
 
 ---
 
@@ -100,8 +103,8 @@ Based on direct inspection of [`derive_source_half_ulp()`](file:///c:/Users/User
 - **Representability vs. Policy Acceptance**: A value such as `5e-322` or `4.94e-324` is technically *representable* as a positive finite IEEE 754 binary64 subnormal, yet it is **rejected under this precision policy** because binary64 quantization distorts its canonical half-ULP value beyond `1e-9` relative tolerance (`~2e-3` at `5e-322`). Conversely, `5e-310` is both subnormal and *accepted* because quantization distortion (`~3.06e-15`) stays well below `1e-9`.
 
 ### D.2 Authority Status of `1e-9`
-> [!WARNING]
-> **Pending Design-Owner Approval**: The `Decimal("1e-9")` threshold is **not** specified in `M1_4D_DESIGN_SPECIFICATION.md` (`Rev 2.7`) or `M1_4D_IMPLEMENTATION_PLAN.md` (`Rev 1.2`). It was introduced in CP3 (`f5c1ba24857617fb45df5d637058a1273fd11232`) as an implementation-level numerical safeguard to separate accurate subnormals from few-bit floor subnormals. Formal design-owner acceptance (confirming `1e-9` vs. any tighter or looser threshold) is required for final M1.4d.2 sign-off.
+> [!NOTE]
+> **Approved via NDR-01 (`2026-12-02`)**: The `Decimal("1e-9")` threshold is **not** specified in `M1_4D_DESIGN_SPECIFICATION.md` (`Rev 2.7`) or `M1_4D_IMPLEMENTATION_PLAN.md` (`Rev 1.2`). It was introduced in CP3 (`f5c1ba24857617fb45df5d637058a1273fd11232`) as an implementation-level numerical safeguard to separate accurate subnormals from few-bit floor subnormals, and was explicitly approved by the design owner on `2026-12-02` under **NDR-01-A — Option A** ([NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md), `Rev 1.5`).
 
 ---
 
@@ -177,7 +180,7 @@ The following verification metrics were **reported at CP3 final completion** (`f
 Full closure of M1.4d.2 requires all of the following gates to be satisfied independently:
 
 1. **Independent Technical Review**: Independent review of final commit `f5c1ba24857617fb45df5d637058a1273fd11232` and the cumulative diff from CP2 baseline `b44e6bb73d2cb5745bf25f92e6388f7ef0bfe58d` (`2 files changed, 195 insertions(+), 10 deletions(-)`).
-2. **Numerical Precision Policy Acceptance & Design-Owner Sign-Off**: Explicit design-owner approval of the implementation-level policies introduced during CP1–CP3 — specifically the subnormal `1e-9` relative-error threshold, acceptance of finite representable subnormals (`< sys.float_info.min`), `len(exp_digits) > 6` exponent digit limit, and `[sys.float_info.min_10_exp - 20, sys.float_info.max_10_exp + 2]` combined exponent bounds.
+2. **Numerical Precision Policy Approval & Independent Closure Verification**: Design-owner approval of the implementation-level policies introduced during CP1–CP3 (`1e-9` relative-error threshold, conditional subnormal acceptance, `len(exp_digits) > 6` exponent digit limit, and `[-327, 310]` combined exponent bounds) is recorded in `NDR_01_NUMERICAL_PRECISION_POLICY_DECISION_RECORD.md` (`Rev 1.5`, Option A approved `2026-12-02`); independent verification of the complete M1.4d.2 acceptance evidence and repository state remains required prior to M1.4d.2 closure.
 3. **Strict Unknown-Metric Regression Coverage**: Confirmation via test inspection that CP1 `strict_definitions=True` unknown-metric rejection (`test_strict_definitions_rejects_unknown_metrics_in_observation_and_mapping` and `test_mapping_key_mismatch_permissive_vs_strict_definitions`) remains intact and covered across `normalize_observation()`, `normalize_observations()`, and `normalize_mapping()`.
 4. **Zero Blocking Findings**: No unresolved correctness, immutability, provenance, or M1.4a–d.1 regression findings remaining from independent review.
 5. **Explicit Authorization**: Written user/design-owner authorization after review before commencing subsequent work.
