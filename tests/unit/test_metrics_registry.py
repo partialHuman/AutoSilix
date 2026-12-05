@@ -561,3 +561,191 @@ def test_public_exports_include_m1_4d_and_preserve_legacy() -> None:
         "RunMetricsManifest",
     ):
         assert hasattr(metrics_pkg, sym)
+
+
+# ---------------------------------------------------------------------------
+# F-01 Stage-Selection Corrective Pass Tests
+# ---------------------------------------------------------------------------
+
+
+def test_f01_sta_prefers_backend_aligned_finish_over_earlier_synthesis(tmp_path: Path) -> None:
+    shutil.copy2(M1_3C_SYNTH_DIR / "1_synth.json", tmp_path / "1_synth.json")
+    shutil.copy2(M0_6_SIGNOFF_DIR / "baseline_2p80_6_report.json", tmp_path / "6_report.json")
+
+    coord = MetricsCoordinator()
+    manifest = coord.extract_for_stage(
+        tmp_path,
+        CanonicalStage.STA,
+        design_name="gcd",
+        run_id="f01_repro",
+    )
+    std_area = manifest.metrics["stdcell_area"]
+    assert std_area.status == MeasurementStatus.TOOL_REPORTED
+    assert std_area.stage == CanonicalStage.FINISH.value
+    assert std_area.source_file == "6_report.json"
+    assert std_area.source_file_sha256 == BaseReportParser.compute_sha256(tmp_path / "6_report.json")
+
+
+def test_f01_stage_selection_precedence_and_unavailable_filtering(tmp_path: Path) -> None:
+    def _synth_factory(_fp: Path, stage: str, src: str, sha: str) -> list[MetricValue]:
+        return [
+            MetricValue(
+                name="stdcell_area",
+                category=MetricCategory.AREA,
+                value=100.0,
+                unit="um^2",
+                raw_value="100.0",
+                raw_unit="um^2",
+                status=MeasurementStatus.TOOL_REPORTED,
+                stage=stage,
+                source_file=src,
+                source_file_sha256=sha,
+            )
+        ]
+
+    def _finish_unavail_factory(_fp: Path, stage: str, src: str, sha: str) -> list[MetricValue]:
+        return [
+            MetricValue(
+                name="stdcell_area",
+                category=MetricCategory.AREA,
+                value=None,
+                unit="um^2",
+                status=MeasurementStatus.UNAVAILABLE,
+                stage=stage,
+                source_file=src,
+                source_file_sha256=sha,
+                notes="unavailable at finish",
+            )
+        ]
+
+    # 1. Exact requested_stage preference (FINISH requested when SYNTHESIS & FINISH both active)
+    d_exact = tmp_path / "exact"
+    d_exact.mkdir()
+    shutil.copy2(M1_3C_SYNTH_DIR / "1_synth.json", d_exact / "1_synth.json")
+    shutil.copy2(M0_6_SIGNOFF_DIR / "baseline_2p80_6_report.json", d_exact / "6_report.json")
+    m_fin = MetricsCoordinator().extract_for_stage(d_exact, CanonicalStage.FINISH, design_name="gcd", run_id="exact")
+    assert m_fin.metrics["stdcell_area"].stage == CanonicalStage.FINISH.value
+    assert m_fin.metrics["stdcell_area"].source_file == "6_report.json"
+
+    # 2. UNAVAILABLE at later FINISH must not suppress TOOL_REPORTED at earlier SYNTHESIS
+    d_unavail = tmp_path / "unavail_later"
+    d_unavail.mkdir()
+    (d_unavail / "a_synth.clk").write_text("synth", encoding="utf-8")
+    (d_unavail / "z_finish.fin").write_text("finish", encoding="utf-8")
+
+    preg = ParserRegistry()
+    preg.register(
+        ParserRegistration(
+            parser=_DummyClockParser(_synth_factory),
+            parser_name="SynthAreaParser",
+            report_role=ReportRole.SYNTH_JSON,
+            canonical_stage=CanonicalStage.SYNTHESIS,
+            priority=10,
+            filename_patterns=("*.clk",),
+        )
+    )
+    preg.register(
+        ParserRegistration(
+            parser=_DummyClockParser(_finish_unavail_factory),
+            parser_name="FinishUnavailParser",
+            report_role=ReportRole.SIGNOFF_JSON,
+            canonical_stage=CanonicalStage.FINISH,
+            priority=10,
+            filename_patterns=("*.fin",),
+        )
+    )
+    m_unavail = MetricsCoordinator(parser_registry=preg).extract_for_stage(
+        d_unavail, CanonicalStage.FINISH, design_name="gcd", run_id="unavail_later"
+    )
+    assert m_unavail.metrics["stdcell_area"].status == MeasurementStatus.TOOL_REPORTED
+    assert m_unavail.metrics["stdcell_area"].stage == CanonicalStage.SYNTHESIS.value
+    assert m_unavail.metrics["stdcell_area"].value == pytest.approx(100.0)
+
+    # 3. All UNAVAILABLE preserves safe UNAVAILABLE fallback
+    d_all_u = tmp_path / "all_unavail"
+    d_all_u.mkdir()
+    (d_all_u / "z_finish.fin").write_text("finish", encoding="utf-8")
+    m_all_u = MetricsCoordinator(parser_registry=preg).extract_for_stage(
+        d_all_u, CanonicalStage.FINISH, design_name="gcd", run_id="all_u"
+    )
+    assert m_all_u.metrics["stdcell_area"].status == MeasurementStatus.UNAVAILABLE
+    assert m_all_u.metrics["stdcell_area"].value is None
+
+
+def test_f01_multiple_backend_aligned_and_permutation_invariance(tmp_path: Path) -> None:
+    def _val_factory(val: float):
+        def _f(_fp: Path, stage: str, src: str, sha: str) -> list[MetricValue]:
+            return [
+                MetricValue(
+                    name="stdcell_area",
+                    category=MetricCategory.AREA,
+                    value=val,
+                    unit="um^2",
+                    raw_value=str(val),
+                    raw_unit="um^2",
+                    status=MeasurementStatus.TOOL_REPORTED,
+                    stage=stage,
+                    source_file=src,
+                    source_file_sha256=sha,
+                )
+            ]
+        return _f
+
+    # Multiple backend-aligned stages for STA: FINISH and GDS_EXPORT (both map to ORFS "finish")
+    d1 = tmp_path / "perm1"
+    d1.mkdir()
+    (d1 / "a_finish.fin").write_text("f", encoding="utf-8")
+    (d1 / "b_gds.gds").write_text("g", encoding="utf-8")
+
+    preg = ParserRegistry()
+    preg.register(
+        ParserRegistration(
+            parser=_DummyClockParser(_val_factory(200.0)),
+            parser_name="FinishAreaParser",
+            report_role=ReportRole.SIGNOFF_JSON,
+            canonical_stage=CanonicalStage.FINISH,
+            priority=10,
+            filename_patterns=("*.fin",),
+        )
+    )
+    preg.register(
+        ParserRegistration(
+            parser=_DummyClockParser(_val_factory(250.0)),
+            parser_name="GdsAreaParser",
+            report_role=ReportRole.SIGNOFF_JSON,
+            canonical_stage=CanonicalStage.GDS_EXPORT,
+            priority=10,
+            filename_patterns=("*.gds",),
+        )
+    )
+
+    m1 = MetricsCoordinator(parser_registry=preg).extract_for_stage(
+        d1, CanonicalStage.STA, design_name="gcd", run_id="multi_aligned"
+    )
+
+    # Reverse filename lexical order: z_finish vs a_gds -> deterministic stage tie-break still picks identical stage
+    d2 = tmp_path / "perm2"
+    d2.mkdir()
+    (d2 / "z_finish.fin").write_text("f", encoding="utf-8")
+    (d2 / "a_gds.gds").write_text("g", encoding="utf-8")
+    m2 = MetricsCoordinator(parser_registry=preg).extract_for_stage(
+        d2, CanonicalStage.STA, design_name="gcd", run_id="multi_aligned"
+    )
+    assert m1.metrics["stdcell_area"].stage == m2.metrics["stdcell_area"].stage
+    assert m1.metrics["stdcell_area"].value == m2.metrics["stdcell_area"].value
+
+
+def test_f01_incomparable_dag_stages_emit_sel_ambig_stage_01(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shutil.copy2(M1_3C_SYNTH_DIR / "1_synth.json", tmp_path / "1_synth.json")
+    shutil.copy2(M0_6_SIGNOFF_DIR / "baseline_2p80_6_report.json", tmp_path / "6_report.json")
+
+    # Verify MetricsCoordinator respects are_observations_stage_comparable -> SEL-AMBIG-STAGE-01
+    monkeypatch.setattr(
+        "autosilix.metrics.registry.are_observations_stage_comparable",
+        lambda stages, ctx: False if len(set(stages)) > 1 else True,
+    )
+    manifest = MetricsCoordinator().extract_for_stage(
+        tmp_path, CanonicalStage.STA, design_name="gcd", run_id="ambig_stage"
+    )
+    assert manifest.metrics["stdcell_area"].status == MeasurementStatus.INVALID
+    assert any(d["code"] == "SEL-AMBIG-STAGE-01" for d in manifest.metadata["selection_diagnostics"])

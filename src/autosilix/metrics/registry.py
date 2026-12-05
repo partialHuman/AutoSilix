@@ -34,7 +34,9 @@ from autosilix.metrics.definitions import (
     MetricObservation,
     ReportRole,
     are_observations_stage_comparable,
+    get_dag_ancestors,
     is_observation_stage_eligible,
+    is_stage_aligned_via_backend,
     parse_canonical_stage,
     resolve_stage_authority_roles,
     select_authoritative_observation,
@@ -609,6 +611,26 @@ def _build_observation_id(
         ordinal_index,
     )
     return _canon_json(_encode_typed(identity_tuple, relative_to=None))
+
+
+def _select_winning_artifact_stage(
+    stage_pool: Sequence[MetricObservation],
+    context: ExtractionContext,
+) -> CanonicalStage:
+    """Select winning artifact stage: requested_stage -> backend-aligned -> latest DAG stage."""
+    distinct_stages = {obs.canonical_stage for obs in stage_pool}
+    if context.requested_stage in distinct_stages:
+        return context.requested_stage
+    aligned_stages = {
+        st
+        for st in distinct_stages
+        if is_stage_aligned_via_backend(st, context.requested_stage, context.tool_backend)
+    }
+    candidates = aligned_stages if aligned_stages else distinct_stages
+    return max(
+        candidates,
+        key=lambda st: (len(get_dag_ancestors(st)), st.value),
+    )
 
 
 def _discover_report_files(run_dir: Path) -> list[tuple[str, Path]]:
@@ -1226,20 +1248,19 @@ class MetricsCoordinator:
                 )
                 continue
 
+            active_eligible = [o for o in eligible if o.metric.status != MeasurementStatus.UNAVAILABLE]
+            stage_pool = active_eligible if active_eligible else eligible
+            art_stage = _select_winning_artifact_stage(stage_pool, context)
+            at_stage = [o for o in eligible if o.canonical_stage == art_stage]
+
             defn = self._definitions.get(metric_name)
             if defn is None:
-                # Preserve unregistered metric when strict_definitions=False
-                selected_metrics[metric_name] = eligible[0].metric
-                selected_obs_id_by_name[metric_name] = eligible[0].observation_id
+                # Preserve unregistered metric deterministically when strict_definitions=False
+                chosen = sorted(at_stage, key=lambda o: o.observation_id)[0]
+                selected_metrics[metric_name] = chosen.metric
+                selected_obs_id_by_name[metric_name] = chosen.observation_id
                 continue
 
-            # Highest stage among eligible (or requested_stage if present)
-            art_stage = eligible[0].canonical_stage
-            for o in eligible:
-                if o.canonical_stage == context.requested_stage:
-                    art_stage = o.canonical_stage
-                    break
-            at_stage = [o for o in eligible if o.canonical_stage == art_stage]
             sel = select_authoritative_observation(
                 defn,
                 at_stage,
