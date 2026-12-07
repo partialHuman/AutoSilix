@@ -1,0 +1,36 @@
+23. Printing statistics.
+
+=== my_top ===
+
+   Number of wires:                 10
+   Number of wire bits:             20
+   Number of public wires:           5
+   Number of public wire bits:      10
+   Number of ports:                  2
+   Number of port bits:              4
+   Number of memories:               0
+   Number of memory bits:            0
+   Number of processes:              0
+   Number of cells:                100
+     sky130_fd_sc_hd__dfxtp_1       20
+     sky130_fd_sc_hd__nand2_1       80
+
+   Chip area for top module '\my_top': 1000.000000
+     of which used for sequential elements: 400.000000 (40.00%)
+
+=== sub_helper ===
+
+   Number of wires:                  2
+   Number of wire bits:              4
+   Number of public wires:           1
+   Number of public wire bits:       2
+   Number of ports:                  1
+   Number of port bits:              2
+   Number of memories:               0
+   Number of memory bits:            0
+   Number of processes:              0
+   Number of cells:                 10
+     sky130_fd_sc_hd__nand2_1       10
+
+   Chip area for module '\sub_helper': 100.000000
+     of which used for sequential elements: 0.000000 (0.00%)

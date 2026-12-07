@@ -1,0 +1,2 @@
+This is an arbitrary log file that contains no EDA statistics or cell tables.
+Execution completed without printing statistics.

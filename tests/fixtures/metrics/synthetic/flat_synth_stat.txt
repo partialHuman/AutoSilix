@@ -1,0 +1,20 @@
+23. Printing statistics.
+
+=== counter ===
+
+   Number of wires:                 45
+   Number of wire bits:             85
+   Number of public wires:          12
+   Number of public wire bits:      48
+   Number of ports:                  4
+   Number of port bits:             18
+   Number of memories:               0
+   Number of memory bits:            0
+   Number of processes:              0
+   Number of cells:                 50
+     sky130_fd_sc_hd__dfxtp_1       10
+     sky130_fd_sc_hd__nand2_1       25
+     sky130_fd_sc_hd__nor2_1        15
+
+   Chip area for module '\counter': 350.500000
+     of which used for sequential elements: 120.000000 (34.24%)

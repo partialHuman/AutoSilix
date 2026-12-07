@@ -60,3 +60,6 @@ ignore = ["E501"]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 addopts = "-v --strict-markers"
+markers = [
+    "docker: marks tests requiring a live Docker daemon (deselect with '-m \"not docker\"')",
+]

@@ -1,0 +1,17 @@
+23. Printing statistics.
+
+=== mod_a ===
+
+   Number of cells:                 100
+     sky130_fd_sc_hd__nand2_1      100
+
+   Chip area for module '\mod_a': 1000.000000
+     of which used for sequential elements: 0.000000 (0.00%)
+
+=== mod_b ===
+
+   Number of cells:                  50
+     sky130_fd_sc_hd__nand2_1       50
+
+   Chip area for module '\mod_b': 500.000000
+     of which used for sequential elements: 0.000000 (0.00%)

@@ -1,0 +1,34 @@
+23. Printing statistics.
+
+=== design hierarchy ===
+
+        +----------------------------Count including submodules.
+        |        +-------------------Area including submodules.
+        |        |        +----------Local count, excluding submodules.
+        |        |        |        +-Local area, excluding submodules.
+        |        |        |        | 
+       20    100.0       10     50.0   top
+       10     50.0       10     50.0   submod_dff_reg
+
+        +----------------------------Count including submodules.
+        |        +-------------------Area including submodules.
+        |        |        +----------Local count, excluding submodules.
+        |        |        |        +-Local area, excluding submodules.
+        |        |        |        | 
+       20        -       10        -   wires
+       30        -       15        -   wire bits
+        4        -        2        -   public wires
+       10        -        5        -   public wire bits
+        4        -        2        -   ports
+       10        -        5        -   port bits
+        -        -        -        -   memories
+        -        -        -        -   memory bits
+        -        -        -        -   processes
+       20    100.0       10     50.0   cells
+       10     50.0       10     50.0   sky130_fd_sc_hd__dfxtp_1
+       10     50.0       10     50.0   sky130_fd_sc_hd__nand2_1
+        1     50.0        1        -   submodules
+        1     50.0        1        -   submod_dff_reg
+
+   Chip area for top module '\top': 100.000000
+     of which used for sequential elements: 50.000000 (50.00%)

@@ -1,0 +1,10 @@
+{
+  "synth__design__io": "54",
+  "synth__design__nets": "258",
+  "synth__design__instance__count": "222",
+  "synth__design__instance__area": "2313.47",
+  "synth__design__instance__count__stdcell": "222",
+  "synth__design__instance__area__stdcell": "2313.47",
+  "synth__design__instance__count__macros": "0",
+  "synth__design__instance__area__macros": "0.0"
+}

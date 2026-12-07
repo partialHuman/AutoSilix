@@ -1,0 +1,38 @@
+AutoSilix M0 Tool Versions and Environment
+===========================================
+Date: 2026-11-23 17:21:00 +05:30
+Host OS: Windows 11 (PowerShell 7.6.10)
+
+--- Icarus Verilog (Host Native) ---
+Icarus Verilog version 14.0 (devel) (s20260301-664-g9cfecc9c9-dirty)
+VVP runtime: Icarus Verilog VVP runtime version 14.0 (devel)
+Binary: C:\Users\User\scoop\apps\oss-cad-suite-nightly\current\bin\iverilog.exe
+
+--- Python (Host Native) ---
+Python version: Python 3.14.7
+
+--- WSL GCC ---
+WSL Distribution: Ubuntu 26.04.1 LTS
+GCC version: gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0
+
+--- Docker & ORFS Container (Control Run) ---
+Docker version: Docker version 29.9.1, build dfc520d
+Docker Image: openroad/orfs:latest
+Docker Image ID: sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347
+RepoDigests: openroad/orfs@sha256:6810dbf0e03dddbc89ed8c0a1e13cad09ce4c98d40c4ac0ab99fdc04b0676347
+
+--- Container Flow Binaries ---
+OpenROAD: OpenROAD unknown (BSD-3 license, -GPU +GUI -Python)
+Yosys: Yosys 0.68+post (git sha1 UNKNOWN, Release, GNU /usr/local/bin/wrapped-cc/g++ 15.2.0)
+
+--- ORFS Git Repository (eda/OpenROAD-flow-scripts) ---
+Commit: 64939f3717ad7c694199ba04cb98924b98022868
+Branch: master
+Platform Tracking Commit: 3b5f244f7 (flow/platforms/sky130hd)
+
+--- Historical Baseline Provenance Status (2026-10-26 Run) ---
+Docker Image Digest: UNAVAILABLE (not recorded with 6_finish_original.rpt)
+ORFS Commit: UNAVAILABLE (not recorded with 6_finish_original.rpt)
+Intermediate Logs: UNAVAILABLE (1_synth.log to 5_route.log not retained in repository)
+SDC Constraints: RECONSTRUCTED from eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/constraint.sdc
+Flow Configuration: RECONSTRUCTED from eda/OpenROAD-flow-scripts/flow/designs/sky130hd/gcd/config.mk

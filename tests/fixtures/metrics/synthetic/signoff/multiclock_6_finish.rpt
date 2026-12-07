@@ -1,0 +1,65 @@
+==========================================================================
+finish report_tns
+--------------------------------------------------------------------------
+tns max -0.25
+
+==========================================================================
+finish report_wns
+--------------------------------------------------------------------------
+wns max -0.15
+
+==========================================================================
+finish report_worst_slack
+--------------------------------------------------------------------------
+worst slack max -0.15
+
+==========================================================================
+finish report_clock_min_period
+--------------------------------------------------------------------------
+clk_fast period_min = 2.65 fmax = 377.36
+clk_slow period_min = 4.50 fmax = 222.22
+vclk_io period_min = 0.00 fmax = inf
+
+==========================================================================
+finish report_checks -path_delay max
+--------------------------------------------------------------------------
+Startpoint: u_fast.reg_a (rising edge-triggered flip-flop clocked by clk_fast)
+Endpoint: u_fast.reg_b (rising edge-triggered flip-flop clocked by clk_fast)
+Path Group: clk_fast
+Path Type: max
+
+  0.00  0.00  clock clk_fast (rise edge)
+  2.40  2.40  data arrival time
+
+  2.50  2.50  clock clk_fast (rise edge)
+  2.25  2.25  data required time
+-----------------------------------------------------------------------------
+ -0.15  slack (VIOLATED)
+
+Startpoint: u_slow.reg_x (rising edge-triggered flip-flop clocked by clk_slow)
+Endpoint: u_slow.reg_y (rising edge-triggered flip-flop clocked by clk_slow)
+Path Group: clk_slow
+Path Type: max
+
+  0.00  0.00  clock clk_slow (rise edge)
+  4.10  4.10  data arrival time
+
+  5.00  5.00  clock clk_slow (rise edge)
+  4.80  4.80  data required time
+-----------------------------------------------------------------------------
+  0.70  slack (MET)
+
+==========================================================================
+finish setup_violation_count
+--------------------------------------------------------------------------
+setup violation count 2
+
+==========================================================================
+finish hold_violation_count
+--------------------------------------------------------------------------
+hold violation count 0
+
+==========================================================================
+finish critical path slack
+--------------------------------------------------------------------------
+-0.1500

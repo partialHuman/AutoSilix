@@ -1,0 +1,13 @@
+diff --git a/experiments/gcd/baseline/gcd_original.v b/experiments/gcd/baseline_control/gcd.v
+index 846d233..6b53dae 100644
+--- a/experiments/gcd/baseline/gcd_original.v
++++ b/experiments/gcd/baseline_control/gcd.v
+@@ -532,7 +532,7 @@ module GcdUnitDpathRTL_0x4d0fc71ead8d3d9e
+   assign b_zero$reset  = reset;
+   assign is_a_lt_b     = a_lt_b$out;
+   assign is_b_zero     = b_zero$out;
+-  assign resp_msg      = sub$out;
++  assign resp_msg      = a_reg$out;
+   assign sub$clk       = clk;
+   assign sub$in0       = a_reg$out;
+   assign sub$in1       = b_reg$out;

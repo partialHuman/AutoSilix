@@ -1,4 +1,7 @@
-"""PPA metrics extraction, provenance tracking, and report parsing engine."""
+"""Legacy PPA metrics extraction, provenance tracking, and report parsing engine.
+
+Preserved for backward compatibility with prototype runners and tests.
+"""
 
 from __future__ import annotations
 
@@ -117,7 +120,9 @@ class MetricsExtractor:
         except Exception:
             return
 
-        m_die = re.search(r"Die area:\s*[0-9.]+\s+[0-9.]+\s+([0-9.]+)\s+([0-9.]+)\s*\(([0-9.]+)\s*um\^2\)", text)
+        m_die = re.search(
+            r"Die area:\s*[0-9.]+\s+[0-9.]+\s+([0-9.]+)\s+([0-9.]+)\s*\(([0-9.]+)\s*um\^2\)", text
+        )
         if m_die:
             out["die_area"] = MetricRecord(
                 name="die_area",
@@ -128,7 +133,9 @@ class MetricsExtractor:
                 parser_version=cls.PARSER_VERSION,
             )
 
-        m_core = re.search(r"Core area:\s*[0-9.]+\s+[0-9.]+\s+[0-9.]+\s+[0-9.]+\s*\(([0-9.]+)\s*um\^2\)", text)
+        m_core = re.search(
+            r"Core area:\s*[0-9.]+\s+[0-9.]+\s+[0-9.]+\s+[0-9.]+\s*\(([0-9.]+)\s*um\^2\)", text
+        )
         if m_core:
             out["core_area"] = MetricRecord(
                 name="core_area",
