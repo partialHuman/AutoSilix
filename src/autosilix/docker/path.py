@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import platform
 import re
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Mapping
 
 from autosilix.exceptions import DockerSecurityError
@@ -74,6 +74,32 @@ def _check_raw_path_forbidden(path: str | Path) -> None:
     lower = norm_str.lower()
     for prefix in FORBIDDEN_UNIX_PREFIXES:
         if lower == prefix or lower.startswith(prefix + "/"):
+            raise DockerSecurityError(
+                f"Mounting sensitive system directory '{path}' is strictly prohibited"
+            )
+
+    # Host-independent check for absolute Windows drive roots and protected system directories
+    win_path = PureWindowsPath(path_str)
+    if (
+        len(win_path.drive) == 2
+        and win_path.drive[0].isalpha()
+        and win_path.drive[1] == ":"
+        and win_path.root == "\\"
+    ):
+        collapsed: list[str] = []
+        for seg in win_path.parts[1:]:
+            if seg in ("", "."):
+                continue
+            if seg == "..":
+                if collapsed:
+                    collapsed.pop()
+            else:
+                collapsed.append(seg)
+        if not collapsed:
+            raise DockerSecurityError(
+                f"Mounting root directory '{path}' is strictly prohibited"
+            )
+        if collapsed[0].lower() in FORBIDDEN_WINDOWS_DIR_NAMES:
             raise DockerSecurityError(
                 f"Mounting sensitive system directory '{path}' is strictly prohibited"
             )

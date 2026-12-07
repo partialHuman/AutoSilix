@@ -226,3 +226,60 @@ def test_symlink_escaping_boundary_rejected(workspace_dir: Path, tmp_path: Path)
     with pytest.raises(DockerSecurityError, match="outside host workspace root"):
         translator.validate_mount_safety(leak_link)
 
+
+@pytest.mark.parametrize("drive_root", ["C:\\", "C:/", "D:\\", "d:/", "C:\\Windows\\.."])
+def test_cross_platform_windows_drive_root_rejected_raw(drive_root: str) -> None:
+    """PR4-F01: Windows drive roots are rejected host-independently before Path.resolve()."""
+    from autosilix.docker.path import _check_raw_path_forbidden
+
+    with pytest.raises(DockerSecurityError, match="Mounting root directory"):
+        _check_raw_path_forbidden(drive_root)
+
+    with pytest.raises(DockerSecurityError, match="Mounting root directory"):
+        PathTranslator(host_workspace_root=drive_root)
+
+
+@pytest.mark.parametrize(
+    "forbidden_win",
+    [
+        "C:\\Windows",
+        "C:/Windows",
+        "c:/wInDoWs/System32",
+        "C:\\Program Files\\AutoSilix",
+        "D:/Program Files (x86)/Tool",
+        "C:\\WinNT\\System32",
+        "C:\\System32",
+        "C:\\Users\\..\\Windows",
+        "C:/tmp/../Program Files/sub",
+    ],
+)
+def test_cross_platform_windows_protected_dirs_case_separators_and_traversal(
+    forbidden_win: str, workspace_dir: Path
+) -> None:
+    """PR4-F01 / PR4-R03 / PR4-R04: case-insensitive, mixed-separator, nested, and '..'-traversed Windows system paths."""
+    from autosilix.docker.path import _check_raw_path_forbidden
+
+    with pytest.raises(DockerSecurityError, match="Mounting sensitive system directory"):
+        _check_raw_path_forbidden(forbidden_win)
+
+    with pytest.raises(DockerSecurityError, match="Mounting sensitive system directory"):
+        PathTranslator(host_workspace_root=forbidden_win)
+
+    with pytest.raises(DockerSecurityError, match="Mounting sensitive system directory"):
+        PathTranslator(host_workspace_root=workspace_dir, extra_mounts={forbidden_win: "/ext"})
+
+
+def test_cross_platform_unc_and_drive_relative_not_misclassified_as_drive_root() -> None:
+    """PR4-R01 / PR4-R02: UNC and drive-relative paths are not misclassified as Windows drive roots."""
+    from autosilix.docker.path import _check_raw_path_forbidden
+
+    for non_drive_root in (
+        "\\\\server\\share\\dir",
+        "//server/share/Windows",
+        "C:relative_dir",
+        "d:sub/file.txt",
+        "C:\\Users\\User\\workspace",
+        "/tmp/autosilix_workspace",
+    ):
+        _check_raw_path_forbidden(non_drive_root)
+
