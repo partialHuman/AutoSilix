@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path, PurePath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from autosilix.exceptions import MetricsExtractionError
 from autosilix.metrics.definitions import (
@@ -613,24 +613,77 @@ def _build_observation_id(
     return _canon_json(_encode_typed(identity_tuple, relative_to=None))
 
 
+@dataclass(frozen=True)
+class _ArtifactStageSelectionResult:
+    """Result of strict DAG-maximal artifact-stage selection (OD-05)."""
+
+    status: Literal["unique", "ambiguous", "empty"]
+    winning_stage: CanonicalStage | None
+    ambiguous_stages: tuple[CanonicalStage, ...] = ()
+
+
+def _serialize_conflict_observation(obs: MetricObservation) -> dict[str, Any]:
+    """Serialize full non-redundant observation evidence for selection conflict metadata."""
+    m = obs.metric
+    return {
+        "observation_id": obs.observation_id,
+        "canonical_stage": obs.canonical_stage.value,
+        "report_role": obs.report_role.value,
+        "analysis_scope": obs.analysis_scope.value,
+        "corner": {
+            "name": obs.corner.name,
+            "kind": obs.corner.kind.value,
+        },
+        "parser_name": obs.parser_name,
+        "source_file": m.source_file,
+        "source_file_sha256": m.source_file_sha256,
+        "source_key": m.source_key,
+        "source_json_pointer": obs.source_json_pointer,
+        "category": m.category.value,
+        "value": m.value,
+        "unit": m.unit,
+        "raw_value": m.raw_value,
+        "raw_unit": m.raw_unit,
+        "status": m.status.value,
+        "calculation_inputs": [ci.to_dict() for ci in (m.calculation_inputs or ())],
+        "notes": m.notes,
+        "validation_status": m.validation_status,
+    }
+
+
 def _select_winning_artifact_stage(
     stage_pool: Sequence[MetricObservation],
     context: ExtractionContext,
-) -> CanonicalStage:
-    """Select winning artifact stage: requested_stage -> backend-aligned -> latest DAG stage."""
+) -> _ArtifactStageSelectionResult:
+    """Select unique winning artifact stage via strict DAG maximality (OD-05)."""
+    if not stage_pool:
+        return _ArtifactStageSelectionResult(status="empty", winning_stage=None, ambiguous_stages=())
     distinct_stages = {obs.canonical_stage for obs in stage_pool}
     if context.requested_stage in distinct_stages:
-        return context.requested_stage
+        return _ArtifactStageSelectionResult(
+            status="unique",
+            winning_stage=context.requested_stage,
+            ambiguous_stages=(),
+        )
     aligned_stages = {
         st
         for st in distinct_stages
         if is_stage_aligned_via_backend(st, context.requested_stage, context.tool_backend)
     }
     candidates = aligned_stages if aligned_stages else distinct_stages
-    return max(
-        candidates,
-        key=lambda st: (len(get_dag_ancestors(st)), st.value),
+    maximal = tuple(
+        sorted(
+            (
+                st
+                for st in candidates
+                if not any(st in get_dag_ancestors(other) for other in candidates if other != st)
+            ),
+            key=lambda s: s.value,
+        )
     )
+    if len(maximal) == 1:
+        return _ArtifactStageSelectionResult(status="unique", winning_stage=maximal[0], ambiguous_stages=())
+    return _ArtifactStageSelectionResult(status="ambiguous", winning_stage=None, ambiguous_stages=maximal)
 
 
 def _discover_report_files(run_dir: Path) -> list[tuple[str, Path]]:
@@ -1222,41 +1275,164 @@ class MetricsCoordinator:
             if not eligible:
                 continue
 
-            non_unavail_stages = [o.canonical_stage for o in eligible if o.metric.status != MeasurementStatus.UNAVAILABLE]
+            active_eligible = [o for o in eligible if o.metric.status != MeasurementStatus.UNAVAILABLE]
+            non_unavail_stages = [o.canonical_stage for o in active_eligible]
+            defn = self._definitions.get(metric_name)
+
             if not are_observations_stage_comparable(non_unavail_stages, context):
+                sorted_active = sorted(
+                    active_eligible,
+                    key=lambda o: (o.canonical_stage.value, o.observation_id),
+                )
+                cand_stage_names = sorted({s.value for s in non_unavail_stages})
                 selection_diags.append(
                     {
                         "code": "SEL-AMBIG-STAGE-01",
                         "severity": "ERROR",
                         "disposition": "FAILED",
-                        "message": f"Incomparable stages for '{metric_name}': {[s.value for s in non_unavail_stages]}",
+                        "message": f"Incomparable stages for '{metric_name}': {cand_stage_names}",
                         "metric_name": metric_name,
+                        "candidate_stages": cand_stage_names,
                     }
                 )
-                first_m = eligible[0].metric
+                conflict_metadata[metric_name] = [_serialize_conflict_observation(o) for o in sorted_active]
+                first_m = sorted_active[0].metric
                 selected_metrics[metric_name] = MetricValue(
                     name=metric_name,
-                    category=first_m.category,
+                    category=defn.category if defn is not None else first_m.category,
                     value=None,
-                    unit=first_m.unit,
+                    unit=defn.canonical_unit if defn is not None else first_m.unit,
                     status=MeasurementStatus.INVALID,
                     stage=context.requested_stage.value,
-                    source_file=first_m.source_file,
-                    source_file_sha256=first_m.source_file_sha256,
+                    source_file=None,
+                    source_file_sha256=None,
                     notes="Incomparable multi-stage candidates (SEL-AMBIG-STAGE-01).",
                     validation_status="FAILED: SEL-AMBIG-STAGE-01",
                 )
                 continue
 
-            active_eligible = [o for o in eligible if o.metric.status != MeasurementStatus.UNAVAILABLE]
-            stage_pool = active_eligible if active_eligible else eligible
-            art_stage = _select_winning_artifact_stage(stage_pool, context)
+            if not active_eligible:
+                sorted_unavail = sorted(
+                    eligible,
+                    key=lambda o: (o.canonical_stage.value, o.observation_id),
+                )
+                if defn is not None:
+                    selection_diags.append(
+                        {
+                            "code": "SEL-ALL-UNAVAILABLE-01",
+                            "severity": "INFO",
+                            "disposition": "SKIPPED",
+                            "message": (
+                                f"All {len(sorted_unavail)} eligible observation(s) for '{metric_name}' "
+                                "have status UNAVAILABLE; metric remains UNAVAILABLE."
+                            ),
+                            "metric_name": metric_name,
+                        }
+                    )
+                    alternate_metadata[metric_name] = [
+                        {
+                            **_serialize_conflict_observation(alt),
+                            "reason": "unavailable_candidate_excluded",
+                        }
+                        for alt in sorted_unavail
+                    ]
+                    continue
+
+                combos = sorted(
+                    {(o.metric.category, o.metric.unit) for o in sorted_unavail},
+                    key=lambda cu: (cu[0].value, "" if cu[1] is None else cu[1]),
+                )
+                if len(combos) == 1:
+                    common_cat, common_unit = combos[0]
+                    selection_diags.append(
+                        {
+                            "code": "SEL-ALL-UNAVAILABLE-01",
+                            "severity": "INFO",
+                            "disposition": "SKIPPED",
+                            "message": (
+                                f"All {len(sorted_unavail)} eligible observation(s) for unregistered metric "
+                                f"'{metric_name}' have status UNAVAILABLE; metric remains UNAVAILABLE."
+                            ),
+                            "metric_name": metric_name,
+                        }
+                    )
+                    alternate_metadata[metric_name] = [
+                        {
+                            **_serialize_conflict_observation(alt),
+                            "reason": "unavailable_candidate_excluded",
+                        }
+                        for alt in sorted_unavail
+                    ]
+                    selected_metrics[metric_name] = MetricValue(
+                        name=metric_name,
+                        category=common_cat,
+                        value=None,
+                        unit=common_unit,
+                        status=MeasurementStatus.UNAVAILABLE,
+                        stage=context.requested_stage.value,
+                        source_file=None,
+                        source_file_sha256=None,
+                        notes=f"All eligible observations for unregistered metric '{metric_name}' have status UNAVAILABLE.",
+                    )
+                    continue
+
+                conflicting_defs = [{"category": cat.value, "unit": unit} for cat, unit in combos]
+                selection_diags.append(
+                    {
+                        "code": "SEL-UNREGISTERED-DEFINITION-CONFLICT-01",
+                        "severity": "ERROR",
+                        "disposition": "FAILED",
+                        "message": (
+                            f"Conflicting category/unit declarations for unregistered UNAVAILABLE metric "
+                            f"'{metric_name}': {conflicting_defs}"
+                        ),
+                        "metric_name": metric_name,
+                        "conflicting_definitions": conflicting_defs,
+                    }
+                )
+                conflict_metadata[metric_name] = [_serialize_conflict_observation(o) for o in sorted_unavail]
+                continue
+
+            stage_sel = _select_winning_artifact_stage(active_eligible, context)
+            if stage_sel.status != "unique" or stage_sel.winning_stage is None:
+                ambig_names = [s.value for s in stage_sel.ambiguous_stages]
+                sorted_active = sorted(
+                    active_eligible,
+                    key=lambda o: (o.canonical_stage.value, o.observation_id),
+                )
+                selection_diags.append(
+                    {
+                        "code": "SEL-AMBIG-STAGE-01",
+                        "severity": "ERROR",
+                        "disposition": "FAILED",
+                        "message": f"Ambiguous incomparable maximal artifact stages for '{metric_name}': {ambig_names}",
+                        "metric_name": metric_name,
+                        "candidate_stages": ambig_names,
+                    }
+                )
+                conflict_metadata[metric_name] = [_serialize_conflict_observation(o) for o in sorted_active]
+                first_m = sorted_active[0].metric
+                selected_metrics[metric_name] = MetricValue(
+                    name=metric_name,
+                    category=defn.category if defn is not None else first_m.category,
+                    value=None,
+                    unit=defn.canonical_unit if defn is not None else first_m.unit,
+                    status=MeasurementStatus.INVALID,
+                    stage=context.requested_stage.value,
+                    source_file=None,
+                    source_file_sha256=None,
+                    notes="Ambiguous incomparable maximal artifact stages (SEL-AMBIG-STAGE-01).",
+                    validation_status="FAILED: SEL-AMBIG-STAGE-01",
+                )
+                continue
+
+            art_stage = stage_sel.winning_stage
             at_stage = [o for o in eligible if o.canonical_stage == art_stage]
 
-            defn = self._definitions.get(metric_name)
             if defn is None:
-                # Preserve unregistered metric deterministically when strict_definitions=False
-                chosen = sorted(at_stage, key=lambda o: o.observation_id)[0]
+                # Preserve active unregistered metric deterministically when strict_definitions=False
+                active_at_stage = [o for o in at_stage if o.metric.status != MeasurementStatus.UNAVAILABLE]
+                chosen = sorted(active_at_stage, key=lambda o: o.observation_id)[0]
                 selected_metrics[metric_name] = chosen.metric
                 selected_obs_id_by_name[metric_name] = chosen.observation_id
                 continue

@@ -24,6 +24,7 @@ from autosilix.metrics.definitions import (
     ReportRole,
 )
 from autosilix.metrics.models import (
+    CalculationInput,
     MeasurementStatus,
     MetricCategory,
     MetricValue,
@@ -31,6 +32,7 @@ from autosilix.metrics.models import (
 )
 from autosilix.metrics.parsers.base import BaseReportParser
 from autosilix.metrics.registry import (
+    CANONICAL_HASH_VERSION,
     CanonicalHashCollisionError,
     MetricsCoordinator,
     ParserRegistration,
@@ -39,6 +41,7 @@ from autosilix.metrics.registry import (
     _build_observation_id,
     _encode_typed,
     _reconcile_clock_period,
+    _select_winning_artifact_stage,
     compute_canonical_provenance_hash,
     verify_provenance_hash,
 )
@@ -749,3 +752,357 @@ def test_f01_incomparable_dag_stages_emit_sel_ambig_stage_01(tmp_path: Path, mon
     )
     assert manifest.metrics["stdcell_area"].status == MeasurementStatus.INVALID
     assert any(d["code"] == "SEL-AMBIG-STAGE-01" for d in manifest.metadata["selection_diagnostics"])
+
+
+def _cp2_make_coord(specs: list[tuple[str, CanonicalStage, ReportRole, object]]) -> MetricsCoordinator:
+    """Build a MetricsCoordinator with synthetic parsers for CP2 coordinator extraction tests."""
+    preg = ParserRegistry()
+    for idx, (pattern, st, role, factory) in enumerate(specs):
+        preg.register(
+            ParserRegistration(
+                parser=_DummyClockParser(factory),
+                parser_name=f"cp2_parser_{idx}_{st.value}",
+                report_role=role,
+                canonical_stage=st,
+                priority=10,
+                filename_patterns=(pattern,),
+            )
+        )
+    return MetricsCoordinator(parser_registry=preg)
+
+
+def _cp2_obs_factory(
+    *,
+    name: str = "stdcell_area",
+    category: MetricCategory = MetricCategory.AREA,
+    value: float | None = 100.0,
+    unit: str | None = "um^2",
+    raw_value: str | None = None,
+    raw_unit: str | None = None,
+    status: MeasurementStatus = MeasurementStatus.TOOL_REPORTED,
+    source_key: str | None = None,
+    calc_inputs: tuple[CalculationInput, ...] = (),
+    notes: str = "",
+):
+    def _f(_fp: Path, stage: str, src: str, sha: str) -> list[MetricValue]:
+        return [
+            MetricValue(
+                name=name,
+                category=category,
+                value=value,
+                unit=unit,
+                raw_value=raw_value if raw_value is not None else (str(value) if value is not None else None),
+                raw_unit=raw_unit if raw_unit is not None else unit,
+                status=status,
+                stage=stage,
+                source_file=src,
+                source_file_sha256=sha,
+                source_key=source_key,
+                calculation_inputs=calc_inputs,
+                notes=notes or ("unavailable in test" if status == MeasurementStatus.UNAVAILABLE else ""),
+            )
+        ]
+
+    return _f
+
+
+@pytest.mark.parametrize(
+    ("case_id", "req_stage", "entries", "expected_status", "expected_stage_or_diag"),
+    [
+        (1, CanonicalStage.STA, [("a.syn", CanonicalStage.SYNTHESIS, ReportRole.SYNTH_JSON, _cp2_obs_factory(value=50.0)), ("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=120.0))], MeasurementStatus.TOOL_REPORTED, "finish"),
+        (2, CanonicalStage.STA, [("a.sta", CanonicalStage.STA, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=110.0)), ("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=120.0)), ("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=130.0))], MeasurementStatus.TOOL_REPORTED, "sta"),
+        (3, CanonicalStage.STA, [("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=120.0))], MeasurementStatus.TOOL_REPORTED, "finish"),
+        (4, CanonicalStage.STA, [("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=130.0))], MeasurementStatus.TOOL_REPORTED, "gds_export"),
+        (5, CanonicalStage.STA, [("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=120.0)), ("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=130.0))], MeasurementStatus.INVALID, "SEL-AMBIG-STAGE-01"),
+        (6, CanonicalStage.STA, [("a.syn", CanonicalStage.SYNTHESIS, ReportRole.SYNTH_JSON, _cp2_obs_factory(value=50.0)), ("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=120.0)), ("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=130.0))], MeasurementStatus.INVALID, "SEL-AMBIG-STAGE-01"),
+        (7, CanonicalStage.STA, [("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=120.0)), ("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=None, status=MeasurementStatus.UNAVAILABLE))], MeasurementStatus.TOOL_REPORTED, "finish"),
+        (8, CanonicalStage.STA, [("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=None, status=MeasurementStatus.UNAVAILABLE)), ("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=130.0))], MeasurementStatus.TOOL_REPORTED, "gds_export"),
+        (9, CanonicalStage.STA, [("a.syn", CanonicalStage.SYNTHESIS, ReportRole.SYNTH_JSON, _cp2_obs_factory(value=50.0)), ("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=None, status=MeasurementStatus.UNAVAILABLE))], MeasurementStatus.TOOL_REPORTED, "synthesis"),
+        (10, CanonicalStage.STA, [("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=None, status=MeasurementStatus.UNAVAILABLE)), ("c.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=None, status=MeasurementStatus.UNAVAILABLE))], MeasurementStatus.UNAVAILABLE, "SEL-ALL-UNAVAILABLE-01"),
+        (11, CanonicalStage.FLOORPLAN, [("p.pdn", CanonicalStage.POWER_PLANNING, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=77.0))], MeasurementStatus.TOOL_REPORTED, "power_planning"),
+        (12, CanonicalStage.ROUTING, [("a.syn", CanonicalStage.SYNTHESIS, ReportRole.SYNTH_JSON, _cp2_obs_factory(value=50.0)), ("b.plc", CanonicalStage.PLACEMENT, ReportRole.SYNTH_JSON, _cp2_obs_factory(value=80.0))], MeasurementStatus.TOOL_REPORTED, "placement"),
+        (14, CanonicalStage.STA, [("a.syn", CanonicalStage.SYNTHESIS, ReportRole.SYNTH_JSON, _cp2_obs_factory(name="die_area", value=200.0))], MeasurementStatus.UNAVAILABLE, "backfill"),
+        (16, CanonicalStage.STA, [("a.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="custom_unreg_u", category=MetricCategory.PHYSICAL, value=None, unit="cycles", status=MeasurementStatus.UNAVAILABLE)), ("b.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="custom_unreg_u", category=MetricCategory.PHYSICAL, value=None, unit="cycles", status=MeasurementStatus.UNAVAILABLE))], MeasurementStatus.UNAVAILABLE, "SEL-ALL-UNAVAILABLE-01"),
+        (17, CanonicalStage.STA, [("a.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="custom_unreg_c", category=MetricCategory.TIMING, value=None, unit="ns", status=MeasurementStatus.UNAVAILABLE)), ("b.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="custom_unreg_c", category=MetricCategory.TIMING, value=None, unit="ps", status=MeasurementStatus.UNAVAILABLE))], None, "SEL-UNREGISTERED-DEFINITION-CONFLICT-01"),
+        (18, CanonicalStage.STA, [("b.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="custom_unreg_act", category=MetricCategory.PHYSICAL, value=42.0, unit="cycles", status=MeasurementStatus.TOOL_REPORTED))], MeasurementStatus.TOOL_REPORTED, "finish"),
+    ],
+)
+def test_cp2_decision_table_coordinator_cases(
+    tmp_path: Path,
+    case_id: int,
+    req_stage: CanonicalStage,
+    entries: list[tuple[str, CanonicalStage, ReportRole, object]],
+    expected_status: MeasurementStatus | None,
+    expected_stage_or_diag: str,
+) -> None:
+    d = tmp_path / f"case_{case_id}"
+    d.mkdir()
+    specs = []
+    for fname, st, role, factory in entries:
+        (d / fname).write_text(f"payload_{fname}", encoding="utf-8")
+        specs.append((fname, st, role, factory))
+    coord = _cp2_make_coord(specs)
+    manifest = coord.extract_for_stage(d, req_stage, design_name="gcd", run_id=f"dt_{case_id}")
+    target_name = entries[0][3](d, "finish", "x", "0" * 64)[0].name if case_id != 14 else "stdcell_area"
+    if expected_status is None:
+        assert target_name not in manifest.metrics
+        assert any(diag["code"] == expected_stage_or_diag for diag in manifest.metadata["selection_diagnostics"])
+        assert not any(
+            diag["code"] == "SEL-ALL-UNAVAILABLE-01" and diag.get("metric_name") == target_name
+            for diag in manifest.metadata["selection_diagnostics"]
+        )
+    elif expected_status == MeasurementStatus.INVALID:
+        m = manifest.metrics[target_name]
+        assert m.status == MeasurementStatus.INVALID
+        assert m.value is None
+        assert m.source_file is None
+        assert m.source_file_sha256 is None
+        assert any(diag["code"] == expected_stage_or_diag for diag in manifest.metadata["selection_diagnostics"])
+    elif expected_status == MeasurementStatus.UNAVAILABLE:
+        m = manifest.metrics[target_name]
+        assert m.status == MeasurementStatus.UNAVAILABLE
+        assert m.value is None
+        assert m.source_file is None
+        assert m.source_file_sha256 is None
+        if expected_stage_or_diag != "backfill":
+            assert any(diag["code"] == expected_stage_or_diag for diag in manifest.metadata["selection_diagnostics"])
+    else:
+        m = manifest.metrics[target_name]
+        assert m.status == expected_status
+        assert m.stage == expected_stage_or_diag
+
+
+def test_cp2_empty_stage_pool_and_case13_incomparable_maximal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Decision-table row 15: explicit empty stage_pool result
+    ctx = ExtractionContext(requested_stage=CanonicalStage.STA, tool_backend="orfs")
+    empty_res = _select_winning_artifact_stage([], ctx)
+    assert empty_res.status == "empty"
+    assert empty_res.winning_stage is None
+    assert empty_res.ambiguous_stages == ()
+
+    # Decision-table row 13: incomparable maximal active stages via comparability gate
+    d = tmp_path / "row13"
+    d.mkdir()
+    (d / "a.fin").write_text("f", encoding="utf-8")
+    (d / "b.lvs").write_text("l", encoding="utf-8")
+    coord = _cp2_make_coord([
+        ("a.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=10.0)),
+        ("b.lvs", CanonicalStage.LVS, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=20.0)),
+    ])
+    monkeypatch.setattr("autosilix.metrics.registry.is_observation_stage_eligible", lambda st, _ctx: True)
+    manifest = coord.extract_for_stage(d, CanonicalStage.STA, design_name="gcd", run_id="row13")
+    assert manifest.metrics["stdcell_area"].status == MeasurementStatus.INVALID
+    assert manifest.metrics["stdcell_area"].source_file is None
+    assert manifest.metrics["stdcell_area"].source_file_sha256 is None
+    assert len(manifest.metadata["selection_conflicts"]["stdcell_area"]) == 2
+
+
+def test_cp2_od05_equal_diff_role_invalid_active_and_evidence_preservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = {"auth": 0}
+    orig_auth = __import__("autosilix.metrics.definitions", fromlist=["select_authoritative_observation"]).select_authoritative_observation
+
+    def _spy_auth(*args, **kwargs):
+        called["auth"] += 1
+        return orig_auth(*args, **kwargs)
+
+    monkeypatch.setattr("autosilix.metrics.registry.select_authoritative_observation", _spy_auth)
+
+    for label, fin_val, gds_val, gds_role, gds_status in [
+        ("equal_vals", 200.0, 200.0, ReportRole.SIGNOFF_JSON, MeasurementStatus.TOOL_REPORTED),
+        ("diff_vals", 200.0, 250.0, ReportRole.SIGNOFF_JSON, MeasurementStatus.TOOL_REPORTED),
+        ("diff_roles", 200.0, 200.0, ReportRole.DETAIL_ROUTE_LOG, MeasurementStatus.TOOL_REPORTED),
+        ("invalid_active", 200.0, None, ReportRole.SIGNOFF_JSON, MeasurementStatus.INVALID),
+    ]:
+        d = tmp_path / label
+        d.mkdir()
+        (d / "a.fin").write_text(f"fin_{label}", encoding="utf-8")
+        (d / "b.gds").write_text(f"gds_{label}", encoding="utf-8")
+        ci = CalculationInput(name="clk", value=2.8, unit="ns", source_file="a.fin", source_file_sha256="a" * 64)
+        coord = _cp2_make_coord([
+            ("a.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(value=fin_val, raw_value="200.00", raw_unit="um^2", source_key="k_fin", calc_inputs=(ci,), notes="fin_note")),
+            ("b.gds", CanonicalStage.GDS_EXPORT, gds_role, _cp2_obs_factory(value=gds_val, raw_value="gds_raw" if gds_val is None else str(gds_val), raw_unit="um^2", status=gds_status, source_key="k_gds", notes="gds_note")),
+        ])
+        calls_before = called["auth"]
+        manifest = coord.extract_for_stage(d, CanonicalStage.STA, design_name="gcd", run_id=label)
+        # No cross-stage pooling: select_authoritative_observation not invoked for stdcell_area
+        assert called["auth"] == calls_before
+
+        m = manifest.metrics["stdcell_area"]
+        assert m.status == MeasurementStatus.INVALID
+        assert m.value is None
+        assert m.source_file is None
+        assert m.source_file_sha256 is None
+        assert m.validation_status == "FAILED: SEL-AMBIG-STAGE-01"
+        # Aggregate validator status remains distinct from selection failure
+        expected_val_status = "FAILED" if label == "invalid_active" else "PASSED"
+        assert manifest.metadata["validation_status"] == expected_val_status
+
+        conflicts = manifest.metadata["selection_conflicts"]["stdcell_area"]
+        assert len(conflicts) == 2
+        for entry in conflicts:
+            for key in (
+                "observation_id", "canonical_stage", "report_role", "analysis_scope",
+                "corner", "parser_name", "source_file", "source_file_sha256",
+                "source_key", "source_json_pointer", "category", "value", "unit",
+                "raw_value", "raw_unit", "status", "calculation_inputs", "notes", "validation_status",
+            ):
+                assert key in entry
+            assert len(entry["source_file_sha256"]) == 64
+
+        roundtrip = RunMetricsManifest.from_json(manifest.to_json())
+        assert roundtrip.metrics["stdcell_area"].status == MeasurementStatus.INVALID
+        assert roundtrip.metadata["selection_conflicts"]["stdcell_area"] == conflicts
+
+
+def test_cp2_od06_registered_and_unregistered_unavailable_conflicts(tmp_path: Path) -> None:
+    # 1. Registered all-UNAVAILABLE with inconsistent candidate category/unit uses registered definition
+    d_reg = tmp_path / "reg_inconsistent"
+    d_reg.mkdir()
+    (d_reg / "a.fin").write_text("f", encoding="utf-8")
+    (d_reg / "b.gds").write_text("g", encoding="utf-8")
+    coord_reg = _cp2_make_coord([
+        ("a.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="stdcell_area", category=MetricCategory.PHYSICAL, value=None, unit="mm^2", status=MeasurementStatus.UNAVAILABLE)),
+        ("b.gds", CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="stdcell_area", category=MetricCategory.TIMING, value=None, unit="um^2", status=MeasurementStatus.UNAVAILABLE)),
+    ])
+    m_reg = coord_reg.extract_for_stage(d_reg, CanonicalStage.STA, design_name="gcd", run_id="reg_inc")
+    assert m_reg.metrics["stdcell_area"].status == MeasurementStatus.UNAVAILABLE
+    assert m_reg.metrics["stdcell_area"].category == MetricCategory.AREA
+    assert m_reg.metrics["stdcell_area"].unit == "um^2"
+    assert m_reg.metrics["stdcell_area"].source_file is None
+    assert any(d["code"] == "SEL-ALL-UNAVAILABLE-01" and d["metric_name"] == "stdcell_area" for d in m_reg.metadata["selection_diagnostics"])
+    assert len(m_reg.metadata["alternate_observations"]["stdcell_area"]) == 2
+
+    # 2. Unregistered all-UNAVAILABLE conflicts: category-only, unit-only, both, incomparable stages + unaffected metric
+    for label, c1, u1, c2, u2, st2 in [
+        ("cat_only", MetricCategory.AREA, "um^2", MetricCategory.TIMING, "um^2", CanonicalStage.GDS_EXPORT),
+        ("unit_only", MetricCategory.TIMING, "ns", MetricCategory.TIMING, "ps", CanonicalStage.GDS_EXPORT),
+        ("both", MetricCategory.AREA, "um^2", MetricCategory.POWER, "mW", CanonicalStage.GDS_EXPORT),
+        ("incomp_unavail", MetricCategory.AREA, "um^2", MetricCategory.TIMING, "ns", CanonicalStage.SYNTHESIS),
+    ]:
+        d = tmp_path / label
+        d.mkdir()
+        (d / "a.fin").write_text(f"a_{label}", encoding="utf-8")
+        (d / "b.other").write_text(f"b_{label}", encoding="utf-8")
+
+        def _multi_factory(cat: MetricCategory, un: str, extra: bool):
+            def _f(_fp: Path, stage: str, src: str, sha: str) -> list[MetricValue]:
+                out = [
+                    MetricValue(
+                        name="unreg_conflict_metric",
+                        category=cat,
+                        value=None,
+                        unit=un,
+                        raw_value="N/A",
+                        raw_unit=un,
+                        status=MeasurementStatus.UNAVAILABLE,
+                        stage=stage,
+                        source_file=src,
+                        source_file_sha256=sha,
+                        source_key="unreg_key",
+                        notes="unavailable in test",
+                    )
+                ]
+                if extra:
+                    out.append(
+                        MetricValue(
+                            name="stdcell_area",
+                            category=MetricCategory.AREA,
+                            value=333.0,
+                            unit="um^2",
+                            status=MeasurementStatus.TOOL_REPORTED,
+                            stage=stage,
+                            source_file=src,
+                            source_file_sha256=sha,
+                        )
+                    )
+                return out
+            return _f
+
+        coord = _cp2_make_coord([
+            ("a.fin", CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _multi_factory(c1, u1, True)),
+            ("b.other", st2, ReportRole.DETAIL_ROUTE_LOG, _multi_factory(c2, u2, False)),
+        ])
+        manifest = coord.extract_for_stage(d, CanonicalStage.STA, design_name="gcd", run_id=label)
+        assert "unreg_conflict_metric" not in manifest.metrics
+        assert manifest.metrics["stdcell_area"].status == MeasurementStatus.TOOL_REPORTED
+        assert manifest.metrics["stdcell_area"].value == pytest.approx(333.0)
+        diags = [x for x in manifest.metadata["selection_diagnostics"] if x.get("metric_name") == "unreg_conflict_metric"]
+        assert len(diags) == 1
+        assert diags[0]["code"] == "SEL-UNREGISTERED-DEFINITION-CONFLICT-01"
+        assert diags[0]["severity"] == "ERROR"
+        assert diags[0]["disposition"] == "FAILED"
+        assert len(diags[0]["conflicting_definitions"]) == 2
+        assert len(manifest.metadata["selection_conflicts"]["unreg_conflict_metric"]) == 2
+        rt = RunMetricsManifest.from_json(manifest.to_json())
+        assert "unreg_conflict_metric" not in rt.metrics
+        assert len(rt.metadata["selection_conflicts"]["unreg_conflict_metric"]) == 2
+
+
+def test_cp2_permutation_and_pythonhashseed_invariance(tmp_path: Path) -> None:
+    d1 = tmp_path / "p1"
+    d2 = tmp_path / "p2"
+    for d, f1, f2 in [(d1, "a_fin.fin", "b_gds.gds"), (d2, "z_fin.fin", "a_gds.gds")]:
+        d.mkdir()
+        (d / f1).write_text("fin_bytes", encoding="utf-8")
+        (d / f2).write_text("gds_bytes", encoding="utf-8")
+
+    def _run_dir(root: Path, f1: str, f2: str) -> RunMetricsManifest:
+        coord = _cp2_make_coord([
+            (f1, CanonicalStage.FINISH, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="stdcell_area", value=100.0)),
+            (f2, CanonicalStage.GDS_EXPORT, ReportRole.SIGNOFF_JSON, _cp2_obs_factory(name="stdcell_area", value=200.0)),
+        ])
+        return coord.extract_for_stage(root, CanonicalStage.STA, design_name="gcd", run_id="perm")
+
+    m1 = _run_dir(d1, "a_fin.fin", "b_gds.gds")
+    m2 = _run_dir(d2, "z_fin.fin", "a_gds.gds")
+    assert m1.metrics["stdcell_area"].status == MeasurementStatus.INVALID
+    assert m2.metrics["stdcell_area"].status == MeasurementStatus.INVALID
+    assert m1.metadata["selection_diagnostics"] == m2.metadata["selection_diagnostics"]
+
+    script = """
+import json
+from pathlib import Path
+from autosilix.metrics.definitions import CanonicalStage, ReportRole
+from autosilix.metrics.models import MeasurementStatus, MetricCategory, MetricValue
+from autosilix.metrics.parsers.base import BaseReportParser
+from autosilix.metrics.registry import MetricsCoordinator, ParserRegistration, ParserRegistry
+
+class _SubParser(BaseReportParser):
+    def __init__(self, fn):
+        self._fn = fn
+    def can_parse(self, file_path):
+        return False
+    def parse(self, file_path, *, stage, relative_to=None, **kwargs):
+        src = self.resolve_source_path(file_path, relative_to)
+        sha = self.compute_sha256(file_path)
+        return self._fn(file_path, stage, src, sha)
+
+root = Path(%r)
+def _f(val, st_name, name="stdcell_area", status=MeasurementStatus.TOOL_REPORTED, cat=MetricCategory.AREA, un="um^2"):
+    def _inner(_fp, stage, src, sha):
+        return [MetricValue(name=name, category=cat, value=val, unit=un, status=status, stage=stage, source_file=src, source_file_sha256=sha)]
+    return _inner
+
+preg = ParserRegistry()
+preg.register(ParserRegistration(parser=_SubParser(_f(100.0, "finish")), parser_name="p1", report_role=ReportRole.SIGNOFF_JSON, canonical_stage=CanonicalStage.FINISH, priority=10, filename_patterns=("a_fin.fin",)))
+preg.register(ParserRegistration(parser=_SubParser(_f(200.0, "gds_export")), parser_name="p2", report_role=ReportRole.SIGNOFF_JSON, canonical_stage=CanonicalStage.GDS_EXPORT, priority=10, filename_patterns=("b_gds.gds",)))
+m = MetricsCoordinator(parser_registry=preg).extract_for_stage(root, CanonicalStage.STA, design_name="gcd", run_id="seed")
+d = m.to_dict()
+d["created_at"] = "FIXED_TS"
+for mv in d["metrics"].values():
+    if "extraction_timestamp" in mv:
+        mv["extraction_timestamp"] = "FIXED_TS"
+print(json.dumps({"hash": m.provenance_hash, "ver": m.metadata["provenance_hash_version"], "manifest": d}, sort_keys=True))
+""" % str(d1)
+
+    outputs = []
+    for seed in ("0", "1", "42", "99999"):
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = seed
+        env["PYTHONPATH"] = "src"
+        out = subprocess.check_output([sys.executable, "-c", script], env=env, text=True).strip()
+        outputs.append(out)
+    assert len(set(outputs)) == 1
+    assert f'"ver": "{CANONICAL_HASH_VERSION}"' in outputs[0]
