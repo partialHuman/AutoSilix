@@ -3,19 +3,44 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from autosilix.exceptions import ManifestError
+from autosilix.exceptions import AutoSilixError, ManifestError
 from autosilix.metrics.models import RunMetricsManifest
-from autosilix.metrics.registry import UnsupportedHashVersionError, verify_provenance_hash
+from autosilix.metrics.registry import (
+    CanonicalHashCollisionError,
+    UnsupportedHashVersionError,
+    verify_provenance_hash,
+)
+from autosilix.metrics.validator import ValidationStatus
 from autosilix.stages import StageResult, StageState
 from autosilix.toolchain import ToolchainDetector
 
 METRICS_MANIFEST_FILENAME = "metrics_manifest.json"
 METRICS_MANIFEST_TEMP_FILENAME = "metrics_manifest.json.tmp"
 VALID_METRICS_EXTRACTION_STATUSES = frozenset({"SUCCESS", "FAILED", "SKIPPED", "LEGACY"})
+VALID_NON_SUCCESS_EXTRACTION_STATUSES = frozenset({"FAILED", "SKIPPED", "LEGACY"})
+VALID_METRICS_VALIDATION_STATUSES = frozenset(status.value for status in ValidationStatus)
+
+
+def _validate_validation_status(val_status: Any) -> str | None:
+    """Validate canonical validation_status without coercing invalid types or values."""
+    if val_status is None:
+        return None
+    if type(val_status) is not str:
+        raise ManifestError(
+            f"Invalid metrics validation_status type {type(val_status).__name__}; "
+            f"expected str or None, got {val_status!r}."
+        )
+    if val_status not in VALID_METRICS_VALIDATION_STATUSES:
+        raise ManifestError(
+            f"Invalid metrics validation_status {val_status!r}; "
+            f"expected one of {sorted(VALID_METRICS_VALIDATION_STATUSES)} or None."
+        )
+    return val_status
 
 
 class Manifest:
@@ -75,6 +100,10 @@ class Manifest:
         self.save()
 
     def set_metrics(self, metrics: dict[str, dict[str, Any]]) -> None:
+        if self.metrics_extraction_status == "SUCCESS" or self._has_canonical_refs():
+            raise ManifestError(
+                "Cannot record legacy metrics when canonical metrics are already linked."
+            )
         self.metrics = metrics
         self.save()
 
@@ -84,6 +113,17 @@ class Manifest:
             raise ManifestError("requested_workflow_endpoint must be None or a non-empty string.")
         self.requested_workflow_endpoint = endpoint
         self.save()
+
+    def _has_canonical_refs(self) -> bool:
+        return any(
+            v is not None
+            for v in (
+                self.metrics_manifest_path,
+                self.metrics_schema_version,
+                self.metrics_provenance_hash,
+                self.metrics_validation_status,
+            )
+        )
 
     def _clear_canonical_metrics_refs(self) -> None:
         self.metrics_manifest_path = None
@@ -97,11 +137,37 @@ class Manifest:
         *,
         clear_canonical_refs: bool = True,
     ) -> None:
-        """Record metrics_extraction_status independently of canonical persistence."""
-        if extraction_status not in VALID_METRICS_EXTRACTION_STATUSES:
+        """Record a non-SUCCESS metrics_extraction_status while enforcing valid transitions."""
+        if extraction_status == "SUCCESS":
+            raise ManifestError(
+                "Cannot set metrics_extraction_status='SUCCESS' via set_metrics_outcome(); "
+                "use persist_metrics_manifest()."
+            )
+        if extraction_status not in VALID_NON_SUCCESS_EXTRACTION_STATUSES:
             raise ManifestError(
                 f"Invalid metrics_extraction_status {extraction_status!r}; "
-                f"expected one of {sorted(VALID_METRICS_EXTRACTION_STATUSES)}."
+                f"expected one of {sorted(VALID_NON_SUCCESS_EXTRACTION_STATUSES)}."
+            )
+        if self.metrics_extraction_status == "SUCCESS" or self.metrics_manifest_path is not None:
+            raise ManifestError(
+                f"Cannot overwrite existing canonical metrics outcome "
+                f"({self.metrics_extraction_status!r}) with {extraction_status!r}."
+            )
+        if (
+            self.metrics_extraction_status in ("SKIPPED", "LEGACY")
+            and extraction_status != self.metrics_extraction_status
+        ):
+            raise ManifestError(
+                f"Invalid metrics_extraction_status transition from "
+                f"{self.metrics_extraction_status!r} to {extraction_status!r}."
+            )
+        if self.metrics_extraction_status == "FAILED" and extraction_status not in ("FAILED", "LEGACY"):
+            raise ManifestError(
+                f"Invalid metrics_extraction_status transition from 'FAILED' to {extraction_status!r}."
+            )
+        if not clear_canonical_refs and self._has_canonical_refs():
+            raise ManifestError(
+                "Cannot preserve canonical reference fields alongside non-SUCCESS extraction status."
             )
         self.metrics_extraction_status = extraction_status
         if clear_canonical_refs:
@@ -109,10 +175,35 @@ class Manifest:
         self.save()
 
     def persist_metrics_manifest(self, metrics_manifest: RunMetricsManifest) -> Path:
-        """Atomically persist RunMetricsManifest v2.0.0 and link it after replacement succeeds."""
+        """Atomically persist RunMetricsManifest v2.0.0 and link it after replacement succeeds.
+
+        Concurrency assumption: single-writer-per-run_dir. Exclusive temp-file creation
+        (O_CREAT | O_EXCL | O_NOFOLLOW where supported) and destination non-existence checks
+        protect pre-existing temp, canonical, symlink, and orphan files, though Path.replace()
+        remains subject to an external concurrent-writer race if two writers share run_dir.
+        """
+        if (
+            self.metrics_extraction_status in ("SUCCESS", "SKIPPED", "LEGACY")
+            or self._has_canonical_refs()
+        ):
+            raise ManifestError(
+                f"Cannot persist canonical metrics manifest from state "
+                f"metrics_extraction_status={self.metrics_extraction_status!r}."
+            )
+
         dest_path = self.run_dir / METRICS_MANIFEST_FILENAME
         temp_path = self.run_dir / METRICS_MANIFEST_TEMP_FILENAME
 
+        if dest_path.exists() or dest_path.is_symlink():
+            raise ManifestError(
+                f"Destination canonical metrics manifest already exists and will not be overwritten: {dest_path}"
+            )
+        if temp_path.exists() or temp_path.is_symlink():
+            raise ManifestError(
+                f"Pre-existing temporary metrics manifest found and will not be overwritten or removed: {temp_path}"
+            )
+
+        temp_owned = False
         try:
             if not isinstance(metrics_manifest, RunMetricsManifest):
                 raise ManifestError(
@@ -135,6 +226,9 @@ class Manifest:
                 or not metrics_manifest.provenance_hash.strip()
             ):
                 raise ManifestError("Canonical metrics manifest lacks a valid provenance_hash.")
+            val_status = _validate_validation_status(
+                metrics_manifest.metadata.get("validation_status")
+            )
             verdict = verify_provenance_hash(
                 metrics_manifest,
                 relative_to=self.run_dir,
@@ -146,28 +240,51 @@ class Manifest:
                 )
             payload = metrics_manifest.to_json()
             self.run_dir.mkdir(parents=True, exist_ok=True)
-            with open(temp_path, "w", encoding="utf-8") as f:
-                f.write(payload)
-            temp_path.replace(dest_path)
-        except Exception as exc:
+            if temp_path.exists() or temp_path.is_symlink():
+                raise ManifestError(
+                    f"Pre-existing temporary metrics manifest found and will not be overwritten or removed: {temp_path}"
+                )
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(temp_path, flags, 0o600)
+            temp_owned = True
             try:
-                temp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+                f = os.fdopen(fd, "w", encoding="utf-8")
+            except Exception:
+                os.close(fd)
+                raise
+            with f:
+                f.write(payload)
+            if dest_path.exists() or dest_path.is_symlink():
+                raise ManifestError(
+                    f"Destination canonical metrics manifest already exists and will not be overwritten: {dest_path}"
+                )
+            temp_path.replace(dest_path)
+            temp_owned = False
+        except Exception as exc:
+            if temp_owned:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             self._clear_canonical_metrics_refs()
             self.metrics_extraction_status = "FAILED"
             self.errors.append(f"Canonical metrics persistence failed: {exc}")
             try:
                 self.save()
-            except OSError:
-                pass
+            except Exception as save_exc:
+                self.errors.append(
+                    f"Workflow manifest save also failed after canonical metrics failure: {save_exc}"
+                )
+                raise ManifestError(
+                    f"Canonical metrics persistence failed ({exc}) AND workflow manifest save failed ({save_exc}).",
+                    details=f"metrics_error={exc!r}; workflow_save_error={save_exc!r}",
+                ) from save_exc
             if isinstance(exc, ManifestError):
                 raise
             raise ManifestError(f"Canonical metrics persistence failed: {exc}") from exc
 
-        val_status = metrics_manifest.metadata.get("validation_status")
-        if val_status is not None and not isinstance(val_status, str):
-            val_status = str(val_status)
         self.metrics_manifest_path = METRICS_MANIFEST_FILENAME
         self.metrics_schema_version = metrics_manifest.schema_version
         self.metrics_provenance_hash = metrics_manifest.provenance_hash
@@ -241,14 +358,20 @@ class Manifest:
     @classmethod
     def load(cls, manifest_path: str | Path) -> dict[str, Any]:
         """Load and return manifest data dictionary."""
-        p = Path(manifest_path).resolve()
+        try:
+            p = Path(manifest_path).resolve()
+        except (TypeError, OSError, ValueError) as e:
+            raise ManifestError(f"Invalid manifest path {manifest_path!r}: {e}") from e
         if not p.is_file():
             raise ManifestError(f"Manifest file not found: {p}")
         try:
             with open(p, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
         except Exception as e:
             raise ManifestError(f"Failed to read manifest at {p}: {e}") from e
+        if not isinstance(data, dict):
+            raise ManifestError(f"Manifest JSON root at {p} must be an object.")
+        return data
 
     @classmethod
     def load_metrics_manifest(cls, manifest_path: str | Path) -> RunMetricsManifest | None:
@@ -259,8 +382,9 @@ class Manifest:
         ref_path = data.get("metrics_manifest_path")
         ref_schema = data.get("metrics_schema_version")
         ref_hash = data.get("metrics_provenance_hash")
-        ref_val_status = data.get("metrics_validation_status")
+        ref_val_status = _validate_validation_status(data.get("metrics_validation_status"))
         ext_status = data.get("metrics_extraction_status")
+        wf_metrics = data.get("metrics")
 
         if ref_path is None:
             if any(v is not None for v in (ref_schema, ref_hash, ref_val_status)):
@@ -272,16 +396,38 @@ class Manifest:
                 raise ManifestError(
                     "Inconsistent metrics_extraction_status='SUCCESS' with metrics_manifest_path=None."
                 )
+            if ext_status is not None and ext_status not in VALID_NON_SUCCESS_EXTRACTION_STATUSES:
+                raise ManifestError(
+                    f"Invalid unlinked metrics_extraction_status {ext_status!r}."
+                )
             return None
 
         if not isinstance(ref_path, str) or ref_path != METRICS_MANIFEST_FILENAME:
             raise ManifestError(
                 f"Invalid linked metrics_manifest_path {ref_path!r}; expected exact {METRICS_MANIFEST_FILENAME!r}."
             )
-        if ext_status is not None and ext_status != "SUCCESS":
+        if ext_status != "SUCCESS":
             raise ManifestError(
                 f"Inconsistent linked metrics_manifest_path with metrics_extraction_status={ext_status!r}."
             )
+        if ref_schema != "2.0.0":
+            raise ManifestError(
+                f"Linked metrics_schema_version mismatch or unsupported: {ref_schema!r}"
+            )
+        if not isinstance(ref_hash, str) or not ref_hash.strip():
+            raise ManifestError(
+                f"Invalid linked metrics_provenance_hash {ref_hash!r}."
+            )
+        if wf_metrics not in (None, {}):
+            raise ManifestError(
+                "Inconsistent workflow manifest: legacy 'metrics' must be empty when canonical metrics are linked."
+            )
+        wf_run_id = data.get("run_id")
+        wf_design_name = data.get("design_name")
+        if not isinstance(wf_run_id, str) or not wf_run_id.strip():
+            raise ManifestError("Workflow manifest lacks a valid run_id.")
+        if not isinstance(wf_design_name, str) or not wf_design_name.strip():
+            raise ManifestError("Workflow manifest lacks a valid design_name.")
 
         linked_path = run_dir / METRICS_MANIFEST_FILENAME
         try:
@@ -308,33 +454,29 @@ class Manifest:
 
         try:
             loaded = RunMetricsManifest.from_dict(raw_obj)
-        except (TypeError, ValueError, KeyError) as exc:
+        except (TypeError, ValueError, KeyError, AttributeError, AutoSilixError) as exc:
             raise ManifestError(f"Invalid canonical metrics manifest content: {exc}") from exc
 
         if loaded.schema_version != "2.0.0":
             raise ManifestError(f"Unsupported canonical schema_version: {loaded.schema_version!r}")
-        if loaded.run_id != data.get("run_id"):
+        if loaded.run_id != wf_run_id:
             raise ManifestError(
-                f"Linked metrics run_id mismatch: workflow={data.get('run_id')!r}, metrics={loaded.run_id!r}"
+                f"Linked metrics run_id mismatch: workflow={wf_run_id!r}, metrics={loaded.run_id!r}"
             )
-        if loaded.design_name != data.get("design_name"):
+        if loaded.design_name != wf_design_name:
             raise ManifestError(
-                f"Linked metrics design_name mismatch: workflow={data.get('design_name')!r}, "
+                f"Linked metrics design_name mismatch: workflow={wf_design_name!r}, "
                 f"metrics={loaded.design_name!r}"
             )
         if ref_schema != loaded.schema_version:
             raise ManifestError(
                 f"Linked metrics_schema_version mismatch: workflow={ref_schema!r}, metrics={loaded.schema_version!r}"
             )
-        if (
-            not isinstance(ref_hash, str)
-            or not isinstance(loaded.provenance_hash, str)
-            or ref_hash.lower() != loaded.provenance_hash.lower()
-        ):
+        if not isinstance(loaded.provenance_hash, str) or ref_hash.lower() != loaded.provenance_hash.lower():
             raise ManifestError(
                 f"Linked metrics_provenance_hash mismatch: workflow={ref_hash!r}, metrics={loaded.provenance_hash!r}"
             )
-        actual_val_status = loaded.metadata.get("validation_status")
+        actual_val_status = _validate_validation_status(loaded.metadata.get("validation_status"))
         if ref_val_status != actual_val_status:
             raise ManifestError(
                 f"Linked metrics_validation_status mismatch: workflow={ref_val_status!r}, "
@@ -343,7 +485,14 @@ class Manifest:
 
         try:
             verdict = verify_provenance_hash(loaded, relative_to=run_dir, strict_version=True)
-        except (UnsupportedHashVersionError, ValueError, TypeError) as exc:
+        except (
+            UnsupportedHashVersionError,
+            CanonicalHashCollisionError,
+            ValueError,
+            TypeError,
+            OSError,
+            AutoSilixError,
+        ) as exc:
             raise ManifestError(f"Canonical provenance hash verification error: {exc}") from exc
 
         if verdict != "VERIFIED":

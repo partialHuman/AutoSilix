@@ -15,6 +15,7 @@ from autosilix.metrics.models import (
 )
 from autosilix.metrics.registry import (
     CANONICAL_HASH_VERSION,
+    CanonicalHashCollisionError,
     compute_canonical_provenance_hash,
 )
 from autosilix.stages import StageResult, StageState
@@ -339,3 +340,252 @@ def test_persistence_failure_injection_and_orphan_preservation(tmp_path: Path, m
     assert (run3 / METRICS_MANIFEST_FILENAME).is_file()
     orphan_loaded = RunMetricsManifest.from_json((run3 / METRICS_MANIFEST_FILENAME).read_text(encoding="utf-8"))
     assert orphan_loaded.provenance_hash == mm3.provenance_hash
+
+
+def test_cp1_public_state_transition_guards(tmp_path: Path) -> None:
+    # 1. SUCCESS cannot be manufactured via set_metrics_outcome
+    run1 = tmp_path / "no_forge_success"
+    m1 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run1)
+    with pytest.raises(ManifestError, match="Cannot set metrics_extraction_status='SUCCESS'"):
+        m1.set_metrics_outcome("SUCCESS")
+    assert m1.metrics_extraction_status is None
+    assert m1.metrics_manifest_path is None
+
+    # 2. Existing SUCCESS state cannot be overwritten by set_metrics_outcome, persist_metrics_manifest, or set_metrics
+    run2 = tmp_path / "immutable_success"
+    m2 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run2)
+    mm2 = _make_canonical_manifest(run2)
+    m2.persist_metrics_manifest(mm2)
+
+    for bad_target in ("FAILED", "SKIPPED", "LEGACY", "SUCCESS"):
+        with pytest.raises(ManifestError):
+            m2.set_metrics_outcome(bad_target)
+        assert m2.metrics_extraction_status == "SUCCESS"
+        assert m2.metrics_manifest_path == METRICS_MANIFEST_FILENAME
+        assert m2.metrics_provenance_hash == mm2.provenance_hash
+
+    with pytest.raises(ManifestError, match="Cannot persist canonical metrics manifest"):
+        m2.persist_metrics_manifest(mm2)
+    assert m2.metrics_extraction_status == "SUCCESS"
+    assert m2.metrics_provenance_hash == mm2.provenance_hash
+
+    with pytest.raises(ManifestError, match="Cannot record legacy metrics"):
+        m2.set_metrics({"cell_area": {"value": 1.0}})
+    assert m2.metrics == {}
+    assert m2.metrics_extraction_status == "SUCCESS"
+
+    # 3. SKIPPED / LEGACY immutability and FAILED -> LEGACY / FAILED -> SUCCESS recovery
+    run3 = tmp_path / "transitions"
+    m3 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run3)
+    m3.set_metrics_outcome("SKIPPED")
+    with pytest.raises(ManifestError, match="Invalid metrics_extraction_status transition"):
+        m3.set_metrics_outcome("LEGACY")
+    assert m3.metrics_extraction_status == "SKIPPED"
+    with pytest.raises(ManifestError, match="Cannot persist canonical metrics manifest"):
+        m3.persist_metrics_manifest(_make_canonical_manifest(run3))
+    assert m3.metrics_extraction_status == "SKIPPED"
+
+    run4 = tmp_path / "failed_to_legacy"
+    m4 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run4)
+    m4.set_metrics_outcome("FAILED")
+    with pytest.raises(ManifestError, match="Invalid metrics_extraction_status transition"):
+        m4.set_metrics_outcome("SKIPPED")
+    assert m4.metrics_extraction_status == "FAILED"
+    m4.set_metrics_outcome("LEGACY")
+    assert m4.metrics_extraction_status == "LEGACY"
+
+    # 4. clear_canonical_refs=False rejected when canonical refs are populated
+    run5 = tmp_path / "no_keep_refs"
+    m5 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run5)
+    m5.metrics_schema_version = "2.0.0"
+    with pytest.raises(ManifestError, match="Cannot preserve canonical reference fields"):
+        m5.set_metrics_outcome("FAILED", clear_canonical_refs=False)
+    assert m5.metrics_extraction_status is None
+    assert m5.metrics_schema_version == "2.0.0"
+
+
+def test_cp1_filesystem_ownership_and_preservation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 1. Pre-existing temp file is NOT overwritten and NOT deleted on rejection
+    run1 = tmp_path / "preexisting_tmp"
+    m1 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run1)
+    tmp_file = run1 / "metrics_manifest.json.tmp"
+    tmp_file.write_text("external-temp-owner", encoding="utf-8")
+    mm1 = _make_canonical_manifest(run1)
+    with pytest.raises(ManifestError, match="Pre-existing temporary metrics manifest"):
+        m1.persist_metrics_manifest(mm1)
+    assert tmp_file.read_text(encoding="utf-8") == "external-temp-owner"
+    assert m1.metrics_extraction_status is None
+    assert not (run1 / METRICS_MANIFEST_FILENAME).exists()
+
+    # 2. Pre-existing temp symlink is NOT followed and NOT deleted
+    run2 = tmp_path / "preexisting_tmp_symlink"
+    m2 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run2)
+    outside = tmp_path / "outside_target.txt"
+    outside.write_text("protected-outside", encoding="utf-8")
+    sym_tmp = run2 / "metrics_manifest.json.tmp"
+    try:
+        sym_tmp.symlink_to(outside)
+    except (OSError, NotImplementedError):
+        orig_is_symlink = Path.is_symlink
+
+        def _fake_is_symlink(self: Path) -> bool:
+            if self == sym_tmp:
+                return True
+            return orig_is_symlink(self)
+
+        monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+
+    with pytest.raises(ManifestError, match="Pre-existing temporary metrics manifest"):
+        m2.persist_metrics_manifest(_make_canonical_manifest(run2))
+    assert outside.read_text(encoding="utf-8") == "protected-outside"
+
+    # 3. Pre-existing recoverable orphan metrics_manifest.json is NOT overwritten or unlinked
+    run3 = tmp_path / "preexisting_orphan"
+    m3 = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run3)
+    dest_file = run3 / METRICS_MANIFEST_FILENAME
+    dest_file.write_text('{"orphan": "preserve-me"}', encoding="utf-8")
+    with pytest.raises(ManifestError, match="Destination canonical metrics manifest already exists"):
+        m3.persist_metrics_manifest(_make_canonical_manifest(run3))
+    assert dest_file.read_text(encoding="utf-8") == '{"orphan": "preserve-me"}'
+    assert m3.metrics_extraction_status is None
+    assert m3.metrics_manifest_path is None
+
+
+def test_cp1_exhaustive_linked_field_consistency(tmp_path: Path) -> None:
+    run_dir = tmp_path / "exhaustive_consistency"
+    m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+    mm = _make_canonical_manifest(run_dir)
+    m.persist_metrics_manifest(mm)
+    base_wf = json.loads(m.manifest_path.read_text(encoding="utf-8"))
+
+    cases = [
+        ({"metrics_extraction_status": None}, "Inconsistent linked metrics_manifest_path"),
+        ({"metrics": {"cell_area": {"value": 10.0}}}, "legacy 'metrics' must be empty"),
+        ({"metrics_schema_version": None}, "Linked metrics_schema_version mismatch"),
+        ({"metrics_provenance_hash": ""}, "Invalid linked metrics_provenance_hash"),
+        ({"run_id": ""}, "lacks a valid run_id"),
+        ({"design_name": ""}, "lacks a valid design_name"),
+        (
+            {
+                "metrics_manifest_path": None,
+                "metrics_schema_version": None,
+                "metrics_provenance_hash": None,
+                "metrics_validation_status": None,
+                "metrics_extraction_status": "BOGUS",
+            },
+            "Invalid unlinked metrics_extraction_status",
+        ),
+    ]
+    for patch, err_match in cases:
+        mutated = dict(base_wf)
+        mutated.update(patch)
+        m.manifest_path.write_text(json.dumps(mutated), encoding="utf-8")
+        with pytest.raises(ManifestError, match=err_match):
+            Manifest.load_metrics_manifest(m.manifest_path)
+
+
+@pytest.mark.parametrize("bad_val_status", [123, True, ["PASSED"], {"status": "PASSED"}, "", "   ", "BOGUS", "passed"])
+def test_cp1_validation_status_rejected_without_coercion(tmp_path: Path, bad_val_status) -> None:
+    run_dir = tmp_path / "bad_val_status"
+    m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+    mm = _make_canonical_manifest(run_dir)
+    mm.metadata["validation_status"] = bad_val_status
+    mm.provenance_hash = compute_canonical_provenance_hash(mm.to_dict(), relative_to=run_dir)
+
+    with pytest.raises(ManifestError, match="Invalid metrics validation_status"):
+        m.persist_metrics_manifest(mm)
+    assert not (run_dir / METRICS_MANIFEST_FILENAME).exists()
+    assert m.metrics_extraction_status == "FAILED"
+
+
+@pytest.mark.parametrize("good_val_status", ["PASSED", "FAILED", "SKIPPED", "UNRESOLVED", None])
+def test_cp1_validation_status_valid_values_roundtrip(tmp_path: Path, good_val_status) -> None:
+    run_dir = tmp_path / f"good_val_{good_val_status}"
+    m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+    mm = _make_canonical_manifest(run_dir)
+    if good_val_status is None:
+        mm.metadata.pop("validation_status", None)
+    else:
+        mm.metadata["validation_status"] = good_val_status
+    mm.provenance_hash = compute_canonical_provenance_hash(mm.to_dict(), relative_to=run_dir)
+
+    m.persist_metrics_manifest(mm)
+    loaded = Manifest.load_metrics_manifest(m.manifest_path)
+    assert loaded is not None
+    assert m.metrics_validation_status == good_val_status
+
+
+def test_cp1_malformed_input_errors_normalized_to_manifest_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Malformed metrics_manifest.json types that trigger AttributeError/TypeError in from_dict
+    for idx, bad_patch in enumerate(
+        (
+            {"metrics": []},
+            {"metrics": None},
+            {"metadata": 123},
+            {"source_file_hashes": 123},
+        )
+    ):
+        run_dir = tmp_path / f"malformed_{idx}"
+        m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+        mm = _make_canonical_manifest(run_dir)
+        m.persist_metrics_manifest(mm)
+
+        raw_mm = json.loads((run_dir / METRICS_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        raw_mm.update(bad_patch)
+        (run_dir / METRICS_MANIFEST_FILENAME).write_text(json.dumps(raw_mm), encoding="utf-8")
+
+        with pytest.raises(ManifestError, match="Invalid canonical metrics manifest content"):
+            Manifest.load_metrics_manifest(m.manifest_path)
+
+    # 2. Workflow manifest JSON root non-object normalized to ManifestError
+    bad_wf_dir = tmp_path / "bad_wf_root"
+    bad_wf_dir.mkdir()
+    bad_wf = bad_wf_dir / "manifest.json"
+    bad_wf.write_text("[]", encoding="utf-8")
+    with pytest.raises(ManifestError, match="Manifest JSON root"):
+        Manifest.load_metrics_manifest(bad_wf)
+
+    # 3. CanonicalHashCollisionError during verify_provenance_hash normalized to ManifestError
+    col_dir = tmp_path / "collision"
+    m_col = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=col_dir)
+    m_col.persist_metrics_manifest(_make_canonical_manifest(col_dir))
+    monkeypatch.setattr(
+        "autosilix.manifest.verify_provenance_hash",
+        lambda *a, **kw: (_ for _ in ()).throw(CanonicalHashCollisionError("hash collision")),
+    )
+    with pytest.raises(ManifestError, match="Canonical provenance hash verification error"):
+        Manifest.load_metrics_manifest(m_col.manifest_path)
+
+
+def test_cp1_simultaneous_persistence_failures_not_suppressed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "dual_fail"
+    m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+    m.update_stage(StageResult(name="finish", state=StageState.PASS, duration_seconds=0.1, exit_code=0))
+    mm = _make_canonical_manifest(run_dir)
+
+    orig_replace = Path.replace
+
+    def _fail_replace(self: Path, target: Path) -> Path:
+        if self.name == "metrics_manifest.json.tmp":
+            raise OSError("disk full on replace")
+        return orig_replace(self, target)
+
+    def _fail_save() -> None:
+        raise OSError("workflow manifest disk full")
+
+    monkeypatch.setattr(Path, "replace", _fail_replace)
+    monkeypatch.setattr(m, "save", _fail_save)
+
+    with pytest.raises(ManifestError) as exc_info:
+        m.persist_metrics_manifest(mm)
+
+    err_text = str(exc_info.value)
+    assert "disk full on replace" in err_text
+    assert "workflow manifest disk full" in err_text
+    assert len(m.errors) >= 2
+    assert not (run_dir / "metrics_manifest.json.tmp").exists()
+    assert not (run_dir / METRICS_MANIFEST_FILENAME).exists()
