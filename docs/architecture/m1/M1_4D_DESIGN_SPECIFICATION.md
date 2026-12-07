@@ -1,8 +1,8 @@
 # AutoSilix Phase M1.4d — Metrics Normalizer, Validator & Registry Design Specification
 
 - **Document Identifier**: `M1_4D_DESIGN_SPECIFICATION.md`
-- **Document Version**: `Rev 2.7`
-- **Status**: **DESIGN SPECIFICATION ONLY — M1.4d.2+ IMPLEMENTATION NOT AUTHORIZED** *(M1.4d.1 implemented separately per approved Rev 1.1 plan; this update is documentation-only F-02 reconciliation)*
+- **Document Version**: `Rev 2.8` *(Final M1.4d Closure — OD-05 Option 1 & OD-06 Option A)*
+- **Status**: **CLOSED / ACCEPTED — M1.4d COMPLETE (M1.4e NOT AUTHORIZED)** *(M1.4d.1–M1.4d.4 (`3970bd71..4a0fd97f`), CP1 (`47de16ed`), and CP2 (`4a0fd97f`) are technically accepted (independent final audit verdict: **ACCEPT**; 310/310 unit tests, 34/34 registry tests, 20/20 CP2 tests, Ruff, and `git diff --check` passed; cumulative `3970bd71..4a0fd97f` diff: 4 files changed, 2570 insertions(+), 6 deletions(-); frozen schema `v2.0.0`, `canon_typed_v1`, and frozen modules preserved). Authorization history: CP2 implementation and commit `4a0fd97f` were reported before a separate explicit execution approval appeared in the review conversation, and the resulting implementation subsequently passed independent technical acceptance. M1.4e remains outside authorized scope; push/PR/merge/release have not occurred and are not authorized.)*
 - **Repository**: `partialHuman/AutoSilix` (`C:\Users\User\Documents\Projects\AutoSilix`)
 - **Branch**: `experiment/gcd-exp07-architecture-study`
 - **Verified Baseline HEAD**: `6e6e4228ae30a792d457eaf90fcc752fc38c6265`
@@ -10,7 +10,7 @@
 - **Pinned ORFS Reference Commit**: `64939f3717ad7c694199ba04cb98924b98022868`
 
 > [!IMPORTANT]
-> Interfaces labeled `[Proposed — M1.4d]` do **not** exist in `src/autosilix/` yet. References marked `[Existing]` reflect directly inspected code, fixtures, ORFS scripts, and tests at HEAD `6e6e4228ae30a792d457eaf90fcc752fc38c6265`. **IMPLEMENTATION IS NOT AUTHORIZED** by this document; unresolved questions in **Section 13** remain explicitly open.
+> **M1.4d FINAL CLOSURE (`Rev 2.8`):** M1.4d.1–M1.4d.4 (`3970bd71..4a0fd97f`), CP1 (`47de16ed`), and CP2 (`4a0fd97f`) are technically accepted (independent final audit verdict: **ACCEPT**; 310/310 unit tests, 34/34 registry tests, 20/20 CP2 tests, Ruff, and `git diff --check` passed; cumulative `3970bd71..4a0fd97f` diff: 4 files changed, 2570 insertions(+), 6 deletions(-); frozen schema `v2.0.0`, `canon_typed_v1`, and frozen modules preserved). Authorization history: CP2 implementation and commit `4a0fd97f` were reported before a separate explicit execution approval appeared in the review conversation, and the resulting implementation subsequently passed independent technical acceptance. M1.4e remains outside authorized scope; push/PR/merge/release have not occurred and are not authorized.
 
 ---
 
@@ -27,6 +27,7 @@
 | **Rev 2.5** | 2026-11-26 | Final canonical hash corrections: (**F-01a**) reordered `_encode_typed` so `bool` precedes `int` and `Enum` precedes both `int` and `str`, preserving distinct tags and module/qualname identity for `int`, `bool`, `str`, `IntEnum`, and `StrEnum` with explicit examples; (**F-01b**) removed impossible `{True: 1, 1: 2}` and `Path("./...")` dict collision literals from Section 11, separating equal-hash scalar/Enum checks and replacing the `Path` duplicate-encoding fixture with executable `relative_to` distinct-key construction (`reports/a.json` vs `reports/../reports/a.json`); (**F-01c**) explicitly bounded injectivity vs canonical path-normalization equivalence classes, deterministic serialization, and duplicate canonical-key handling. |
 | **Rev 2.6** | 2026-11-26 | Final review corrections: (**F-01b**) removed impossible `{RoleStr.CREATED_AT: "enum_kept", "created_at": "volatile_dropped"}` single-dict coexistence vector (`StrEnum == str`) and replaced it with separate executable `_encode_typed` exclusion vs retention examples; (**F-01c**) clarified that the type-preservation guarantee covers the explicitly handled built-in scalars (`int`, `float`, `str`), `bool` separately from `int`, `Enum` (including `IntEnum`/`StrEnum`) with module/qualname identity, supported containers, and path normalization — without claiming distinct identity for non-`Enum` scalar subclasses under `isinstance`. |
 | **Rev 2.7** | 2026-11-27 | Documentation-only **F-02** catalog count reconciliation: updated stated static metric catalog count from `46` to `56` (`15` timing, `4` power, `25` area, `9` physical, `3` DRC) across Sections 1 and 6 where condensed comma/slash table rows previously caused a prose undercount; preserved all 56 catalog definitions, semantics, historical revision entries (marking `Rev 2.1` count superseded), and `OD-01–OD-04` dispositions unchanged. |
+| **Rev 2.8** | 2026-12-07 | **OD-05 (Option 1) & OD-06 (Option A) Governance Amendment**: Explicitly separated stage eligibility, stage comparability, artifact-stage selection, and single-stage observation authority selection (§4.2, §5.2); defined explicit `empty` / `unique` / `ambiguous` artifact-stage selection contract (`OD5-R04`); removed discretionary all-`UNAVAILABLE` stage selection and codified **OD-06 Option A** (`SEL-UNREGISTERED-DEFINITION-CONFLICT-01` conservative omission for conflicting unregistered `UNAVAILABLE` category/unit declarations vs provenance-neutral `UNAVAILABLE` for consistent/registered metrics); extended `SEL-AMBIG-STAGE-01` to multiple incomparable maximal backend-aligned artifact stages without fabricating provenance or cross-stage pooling; specified complete extracted evidence preservation including `raw_value`, `raw_unit`, `calculation_inputs`, and `INVALID` active evidence (`OD5-R05`/`OD5-R05a`); documented normalizer/validator/backfill separation (`OD5-R02`); qualified full-manifest determinism for controlled volatile fields while retaining `CANONICAL_HASH_VERSION="canon_typed_v1"` and `_VOLATILE_HASH_KEYS` (`OD5-R03`/`OD5-R07`); added 18-row stage-selection & unavailable-definition decision table (§4.3), `OD-05`/`OD-06` approvals (§13), and CP2 acceptance tests (§11). |
 
 ---
 
@@ -116,7 +117,72 @@ flowchart TD
   An observation $O$ with `O.canonical_stage` ($= \text{artifact\_execution\_stage}$) is **eligible** for `requested_stage` iff:
   1. **When `executed_stages is not None`**: Either `O.canonical_stage == requested_stage` OR `O.canonical_stage` is a strict DAG ancestor of `requested_stage` AND `O.canonical_stage in executed_stages`, **OR** (`tool_backend == "orfs"` and `requested_stage in executed_stages` shares the declared `STAGE_TO_ORFS_TARGET` execution target with `O.canonical_stage`, e.g., `requested_stage == STA` accepting ORFS `FINISH` report artifacts while `O.canonical_stage` remains accurately attributed as `FINISH`).
   2. **When `executed_stages is None` (standalone report/directory extraction)**: `O.canonical_stage` equals `requested_stage`, is a DAG ancestor of `requested_stage`, or shares `STAGE_TO_ORFS_TARGET[requested_stage]` under `tool_backend == "orfs"`. Observations from unrelated sibling leaves (`DRC`, `LVS`) are strictly excluded into `metadata["ineligible_observations"]`.
-  3. **Incomparable Stage Conflict**: If eligible non-`UNAVAILABLE` observations for the same metric originate from two distinct `canonical_stage` values with neither DAG ancestry nor shared ORFS target alignment (or two unaligned targets), raise/record explicit `ValidationFinding("SEL-AMBIG-STAGE-01", "selection", ERROR, FAILED)` and mark the metric `INVALID`.
+  3. **Incomparable Stage Conflict (Comparability Gate)**: If eligible non-`UNAVAILABLE` observations for the same metric originate from two distinct `canonical_stage` values with neither DAG ancestry nor shared ORFS target alignment (or two unaligned targets), raise/record explicit `ValidationFinding("SEL-AMBIG-STAGE-01", "selection", ERROR, FAILED)`, preserve full active competing evidence in `metadata["selection_conflicts"][metric_name]`, and mark the metric `INVALID` (`source_file=None`, `source_file_sha256=None`, `validation_status="FAILED: SEL-AMBIG-STAGE-01"`). Neither exact `requested_stage` match nor backend alignment may bypass this gate.
+
+### 4.3 Artifact-Stage Selection & OD-05 Conservative Invalidation (`OD-05`, `OD5-R01a`–`R07`)
+
+The coordinator strictly separates **stage eligibility** (`is_observation_stage_eligible`), **stage comparability** (`are_observations_stage_comparable`), **artifact-stage selection** (`_select_winning_artifact_stage`), and **single-stage observation authority selection** (`select_authoritative_observation`). Backend target equivalence (`STAGE_TO_ORFS_TARGET`) establishes comparability and eligibility only; it never establishes DAG ancestry or sibling precedence.
+
+1. **Active vs `UNAVAILABLE` Partition (`OD5-R05`)**:
+   - `active_eligible = [o for o in eligible if o.metric.status != MeasurementStatus.UNAVAILABLE]`
+   - `MeasurementStatus.INVALID` observations are explicitly retained in `active_eligible` as active evidence.
+2. **All-`UNAVAILABLE` Deterministic Handling (`OD5-R01`, `OD5-R01a`, `OD-06 Option A`)**:
+   - When `active_eligible` is empty, `_select_winning_artifact_stage` is **not** invoked and `SEL-AMBIG-STAGE-01` is **not** emitted.
+   - **Case A — Registered metric (`defn is not None`)**:
+     - Use `defn.category` and `defn.canonical_unit` (existing Step 11 backfill produces provenance-neutral `UNAVAILABLE` `MetricValue`: `stage=context.requested_stage.value`, `source_file=None`, `source_file_sha256=None`, `value=None`).
+     - Emit `SEL-ALL-UNAVAILABLE-01` (`INFO`, `SKIPPED`) in `metadata["selection_diagnostics"]` and preserve every original `UNAVAILABLE` observation sorted by `(o.canonical_stage.value, o.observation_id)` in `metadata["alternate_observations"][metric_name]` with `reason="unavailable_candidate_excluded"`.
+   - **Case B — Unregistered metric (`defn is None`) with consistent `(category, unit)`** (established using existing normalized representations without introducing new unit-equivalence rules):
+     - Construct a provenance-neutral `UNAVAILABLE` `MetricValue` (`name=metric_name`, `category=common_category`, `unit=common_unit`, `status=MeasurementStatus.UNAVAILABLE`, `value=None`, `stage=context.requested_stage.value`, `source_file=None`, `source_file_sha256=None`).
+     - Emit `SEL-ALL-UNAVAILABLE-01` (`INFO`, `SKIPPED`) in `metadata["selection_diagnostics"]` and preserve every original `UNAVAILABLE` observation sorted by `(o.canonical_stage.value, o.observation_id)` in `metadata["alternate_observations"][metric_name]` with `reason="unavailable_candidate_excluded"`.
+   - **Case C — Unregistered metric (`defn is None`) with conflicting `category`, `unit`, or both (`OD-06 Option A`)**:
+     - **Omit** `metric_name` from `selected_metrics` (do **not** fabricate a `MetricValue`, do **not** pick category/unit by alphabetical/source/stage/role order, and ensure Step 11 backfill never introduces the omitted unregistered metric).
+     - Do **not** emit `SEL-ALL-UNAVAILABLE-01` (do not imply a selected `UNAVAILABLE` metric exists).
+     - Emit `SEL-UNREGISTERED-DEFINITION-CONFLICT-01` in `metadata["selection_diagnostics"]`:
+       - `code`: `"SEL-UNREGISTERED-DEFINITION-CONFLICT-01"`
+       - `severity`: `"ERROR"`
+       - `disposition`: `"FAILED"`
+       - `metric_name`: `metric_name`
+       - `conflicting_definitions`: deterministically sorted list of `{"category": cat.value, "unit": unit}` pairs sorted by `(cat.value, "" if unit is None else unit)`
+       - `message`: deterministic description naming `metric_name` and the conflicting `(category, unit)` combinations.
+     - Preserve all competing `UNAVAILABLE` observations sorted deterministically by `(o.canonical_stage.value, o.observation_id)` in `metadata["selection_conflicts"][metric_name]` retaining all applicable fields (`observation_id`, `canonical_stage`, `report_role`, `analysis_scope`, `corner`, `parser_name`, `source_file`, `source_file_sha256`, `source_key`, `source_json_pointer`, `category`, `value`, `unit`, `raw_value`, `raw_unit`, `status`, `calculation_inputs`, `notes`, `validation_status`).
+     - Continue extraction for all unaffected metrics; aggregate `metadata["validation_status"]` from `MetricsValidator` remains distinct from coordinator selection diagnostics.
+3. **Artifact-Stage Selection (`_ArtifactStageSelectionResult`, `OD5-R04`)**:
+   - `_select_winning_artifact_stage(stage_pool, context)` returns `_ArtifactStageSelectionResult(status, winning_stage, ambiguous_stages)` where `status` is `"empty"`, `"unique"`, or `"ambiguous"`:
+     - Empty `stage_pool` -> `status="empty"`, `winning_stage=None`, `ambiguous_stages=()`.
+     - If `context.requested_stage` is in `distinct_stages` -> `status="unique"`, `winning_stage=context.requested_stage`.
+     - Else restrict to `aligned_stages` (via `is_stage_aligned_via_backend`) if non-empty, else `distinct_stages`.
+     - Compute strict DAG maximal stages: `maximal = tuple(sorted((st for st in candidates if not any(st in get_dag_ancestors(other) for other in candidates if other != st)), key=lambda s: s.value))`.
+     - `len(maximal) == 1` -> `status="unique"`, `winning_stage=maximal[0]`.
+     - `len(maximal) > 1` -> `status="ambiguous"`, `winning_stage=None`, `ambiguous_stages=maximal`.
+   - Prohibited tie-breakers: ancestor counts, alphabetical stage names (`st.value`), enum order, filenames, observation order, and hash order.
+4. **OD-05 Conservative Invalidation (`status == "ambiguous"`, `OD5-R02`, `OD5-R05a`)**:
+   - Emit `SEL-AMBIG-STAGE-01` (`ERROR`, `FAILED`, sorted `candidate_stages`) in `metadata["selection_diagnostics"]`.
+   - Retain all active observations in `metadata["selection_conflicts"][metric_name]` sorted by `(o.canonical_stage.value, o.observation_id)` with full non-redundant observation details (`observation_id`, `canonical_stage`, `report_role`, `analysis_scope`, `corner`, `parser_name`, `source_json_pointer`, `source_key`, `source_file`, `source_file_sha256`, `value`, `unit`, `raw_value`, `raw_unit`, `status`, `calculation_inputs`, `notes`, `validation_status`).
+   - Emit `MetricValue(..., status=MeasurementStatus.INVALID, value=None, stage=context.requested_stage.value, source_file=None, source_file_sha256=None, validation_status="FAILED: SEL-AMBIG-STAGE-01")`. Do not pool across stages or invoke `select_authoritative_observation`.
+   - **Validator & Backfill Separation (`OD5-R02`)**: `MetricsValidator.validate_batch` evaluates observations independently of stage selection; `metadata["validation_status"]` reports aggregate validator status (e.g., `"PASSED"`), which is distinct from per-metric selection failure (`INVALID`, `FAILED: SEL-AMBIG-STAGE-01`). Step 11 backfill skips keys already in `selected_metrics`.
+
+#### Complete 18-Row Stage-Selection & Unavailable-Definition Decision Table
+
+| # | Requested Stage | Candidate Evidence (Eligible Pool) | Expected Outcome | Reachability |
+|---|---|---|---|---|
+| 1 | `STA` | `SYNTHESIS` + `FINISH` (active) | Select `FINISH` (`S* = FINISH`) | Production parsers |
+| 2 | `STA` | `STA` + `FINISH` + `GDS_EXPORT` (active) | Select `STA` (`S* = STA`, exact match) | Synthetic / future-backend |
+| 3 | `STA` | `FINISH` only (active) | Select `FINISH` (`S* = FINISH`) | Production parsers |
+| 4 | `STA` | `GDS_EXPORT` only (active) | Select `GDS_EXPORT` (`S* = GDS_EXPORT`) | Synthetic / future-backend |
+| 5 | `STA` | `FINISH` + `GDS_EXPORT` (active) | `INVALID`, `SEL-AMBIG-STAGE-01`, `source_file=None` | Synthetic / future-backend |
+| 6 | `STA` | `SYNTHESIS` + `FINISH` + `GDS_EXPORT` (active) | `INVALID`, `SEL-AMBIG-STAGE-01`, `source_file=None` | Synthetic / future-backend |
+| 7 | `STA` | Available `FINISH` + unavailable `GDS_EXPORT` | Select `FINISH` (`S* = FINISH`) | Synthetic / future-backend |
+| 8 | `STA` | Available `GDS_EXPORT` + unavailable `FINISH` | Select `GDS_EXPORT` (`S* = GDS_EXPORT`) | Synthetic / future-backend |
+| 9 | `STA` | Available `SYNTHESIS` + unavailable `FINISH` | Select `SYNTHESIS` (`S* = SYNTHESIS`) | Production parsers |
+| 10 | `STA` | Registered metric, all eligible `UNAVAILABLE` (consistent or inconsistent obs declarations) | Provenance-neutral `UNAVAILABLE` using `defn` (`SEL-ALL-UNAVAILABLE-01`) | Production parsers |
+| 11 | `FLOORPLAN` | Eligible aligned `POWER_PLANNING` (active) | Select `POWER_PLANNING` (`S* = POWER_PLANNING`) | Synthetic / future-backend |
+| 12 | Any | Comparable ancestor/descendant candidates without exact/aligned preference | Unique DAG-maximal stage `S*` | Production parsers |
+| 13 | Any | Multiple incomparable maximal active candidates | `INVALID`, `SEL-AMBIG-STAGE-01`, full evidence preserved | Synthetic / future / comparability gate |
+| 14 | Any | Empty eligible pool (`eligible == []`) | Handled before stage selection (`UNAVAILABLE` backfill) | Production parsers |
+| 15 | Any | Empty `stage_pool` passed directly to `_select_winning_artifact_stage` | Explicit `status="empty"`, `winning_stage=None`, `ambiguous_stages=()` | Unit boundary |
+| 16 | Any | Unregistered metric, all eligible `UNAVAILABLE` with consistent `(category, unit)` | Provenance-neutral `UNAVAILABLE` (`SEL-ALL-UNAVAILABLE-01`, `source_file=None`) | Synthetic / custom parser |
+| 17 | Any | Unregistered metric, all eligible `UNAVAILABLE` with conflicting `category` and/or `unit` | Omitted from `selected_metrics`, `SEL-UNREGISTERED-DEFINITION-CONFLICT-01` (`ERROR`, `FAILED`), full evidence in `selection_conflicts` (no `SEL-ALL-UNAVAILABLE-01`) | Synthetic / custom parser |
+| 18 | Any | Unregistered metric, active (`TOOL_REPORTED`/`MEASURED`/`CALCULATED`) observation(s) at unique `S*` | Existing active unknown-metric preservation unchanged | Synthetic / custom parser |
 
 ---
 
@@ -181,7 +247,9 @@ class MetricDefinition:
 
 ### 5.2 Deterministic Authority Selection & Unlisted Role Handling (`B-02`, `F-02`, `Rev 2.4 F-03`)
 
-At winning artifact execution stage $S^*$ (which may match `requested_stage`, be a DAG ancestor, or align via `STAGE_TO_ORFS_TARGET` under `B-01`), **stage authority tuple resolution (`Rev 2.4 F-03`)** follows this strict, non-rewriting rule:
+*(Precondition: `select_authoritative_observation` is invoked **only** when §4.3 yields a unique winning stage $S^*$; when `OD-05` conservative invalidation triggers, single-stage authority selection is skipped.)*
+
+At unique winning artifact execution stage $S^*$ (which may match `requested_stage`, be a DAG ancestor, or align via `STAGE_TO_ORFS_TARGET` under `B-01`), **stage authority tuple resolution (`Rev 2.4 F-03`)** follows this strict, non-rewriting rule:
 - Let `req_roles = defn.authoritative_roles_by_stage.get(requested_stage, ())` *(considered only when `requested_stage == S*` or backend execution mapping authorizes `S*` for `requested_stage`)*.
 - Let `art_roles = defn.authoritative_roles_by_stage.get(S*, ())`.
 - **Rule 1 (`requested_stage` nonempty authority governs)**: If `len(req_roles) > 0`, `listed_roles = req_roles` governs selection unconditionally — **even when `art_roles` also exists and specifies a different role order**. Do NOT silently fall back to `art_roles`.
@@ -399,7 +467,7 @@ Because `isinstance(True, int)` is `True` and Python's `IntEnum` subclasses `int
 
 **Injectivity Boundary & Canonical Guarantees (`Rev 2.5 F-01c`, `Rev 2.6 F-01c`)**:
 1. **Type-Preserving Encoding & Scalar-Subclass Boundary**: `_encode_typed` injects distinct structural type tags covering strictly: (i) the explicitly handled built-in scalar types (`int`, finite `float` with `-0.0 -> 0.0`, and `str`), (ii) `bool` separately from `int`, (iii) `Enum` — including the documented `IntEnum` and `StrEnum` cases — with `module.qualname` identity (`["enum", qualified_type, encoded_value]`), and (iv) the explicitly supported container types (`list`, `tuple`, `frozenset`, `set`, `Mapping` — preserving `{1: "integer"}` vs `{"1": "string"}`) and `PurePath` normalization policy. Because ordinary built-in scalars are matched via `isinstance(..., int | float | str)` after `bool` and `Enum`, **non-`Enum` user subclasses of `int`, `float`, or `str` inherit the corresponding ordinary built-in scalar tag rather than distinct subclass type identity** (this design makes no claim of subclass-level injectivity beyond `bool` and `Enum`).
-2. **Deterministic Canonical Serialization**: `_canon_json` serializes sorted ASCII JSON (`sort_keys=True`, `separators=(",", ":")`, `allow_nan=False`). Sets and frozensets sort elements by `_canon_json(e)`, and mappings sort `[ek, ev]` pairs by `(_canon_json(ek), _canon_json(ev))`, guaranteeing byte-identical digests across insertion orders and arbitrary `PYTHONHASHSEED`.
+2. **Deterministic Canonical Serialization (`OD5-R03`, `OD5-R07`)**: `_canon_json` serializes sorted ASCII JSON (`sort_keys=True`, `separators=(",", ":")`, `allow_nan=False`). Sets and frozensets sort elements by `_canon_json(e)`, and mappings sort `[ek, ev]` pairs by `(_canon_json(ek), _canon_json(ev))`. Retaining `CANONICAL_HASH_VERSION = "canon_typed_v1"` and `_VOLATILE_HASH_KEYS = frozenset({"provenance_hash", "created_at", "extraction_timestamp"})`, `provenance_hash` is byte-identical across equivalent nonvolatile inputs regardless of insertion order or `PYTHONHASHSEED`; exact full-manifest (`manifest.to_dict()`) equality applies when volatile fields (`created_at`, `extraction_timestamp`) are controlled or normalized.
 3. **Canonical Path Normalization & Intentional Equivalence Classes**: `PurePath` instances deliberately pass through `BaseReportParser.resolve_source_path(Path(val), relative_to)`. Whenever `relative_to` is provided, `resolve_source_path` calls `file_path.resolve().relative_to(relative_to.resolve()).as_posix()`, creating **intentional equivalence classes**: distinct path spellings pointing to the same canonical relative target (for example, `root / "reports/a.json"` vs `root / "reports/../reports/a.json"`) intentionally map to the identical representation `["path", "reports/a.json"]`. Consequently, this specification **does not claim unconditional injectivity across inputs that the path-normalization policy intentionally treats as equivalent**.
 4. **Duplicate Canonical-Key Detection & Preservation/Rejection**: Because `"map"` serializes entries as an ordered list of `[ek, ev]` pairs rather than a JSON object, distinct Python mapping keys whose canonical encodings collapse under the path-normalization policy **never silently overwrite or drop each other**: in default mode (`reject_duplicate_canonical_keys=False`), every entry is retained in deterministic `(_canon_json(ek), _canon_json(ev))` order; when strict uniqueness is enabled (`reject_duplicate_canonical_keys=True`), adjacent matching `_canon_json(ek)` keys raise `CanonicalHashCollisionError(ValueError)`.
 
@@ -446,12 +514,18 @@ Adds explicit verification coverage for Rev 2.6 (`F-01b–c`), Rev 2.5 (`F-01a�
      - Under `relative_to=tmp_path`, `{tmp_path / "reports/a.json": "first", tmp_path / "reports/../reports/a.json": "second"}` constructs a genuine 2-key Python dictionary (`k1 != k2`, `len == 2`) whose distinct keys intentionally normalize to identical `["path", "reports/a.json"]` via `BaseReportParser.resolve_source_path`; default mode verifies deterministic ordered retention of both `[ek, ev]` pairs without overwrite/discard, while `reject_duplicate_canonical_keys=True` verifies `CanonicalHashCollisionError(ValueError)`.
      - For `relative_to=None` (ordinary relative `Path` normalization via `.as_posix()`), the specification explicitly notes that same-flavor `Path` literals such as `Path("reports/a.json")` vs `Path("./reports/a.json")` are **unreachable as a multi-key collision in an ordinary Python `dict`** because `Path.__eq__` already equates them on construction (`len({Path("reports/a.json"): "first", Path("./reports/a.json"): "second"}) == 1`).
   7. **`clock_period` reconciliation (`C-05` + `Rev 2.4 F-02`)**: all 6 outcomes (duplicate, unequal-authority corroborating, equal-authority corroborating `UNAVAILABLE`, **unequal-authority disagreement picking highest authority without invalidating while retaining losing SHA/value + diagnostic**, equal-authority disagreement -> `ENRICH-CONFLICT-01`/`INVALID`, and incompatible context).
+  8. **OD-05 & OD-06 Stage Selection & CP2 Acceptance (`Rev 2.8`)**:
+     - All 18 decision-table rows (§4.3), including original F-01 reproduction (`STA` + `SYNTHESIS` + `FINISH` -> `FINISH`) and `FINISH` + `GDS_EXPORT` under `STA` -> `INVALID` + `SEL-AMBIG-STAGE-01`.
+     - Equal-valued, different-valued, and differing-role-rank incomparable maximal stages all remain `INVALID` + `SEL-AMBIG-STAGE-01` (no cross-stage pooling, `source_file=None`, `source_file_sha256=None`).
+     - Complete evidence preservation in `metadata["selection_conflicts"]` (including `raw_value`, `raw_unit`, `calculation_inputs`, `source_file`, `source_file_sha256`, `canonical_stage`, `report_role`, and `INVALID` active observations) across comparability-gate, OD-05 ambiguity, and OD-06 definition-conflict failures.
+     - **OD-06 Cases A–C**: Registered all-`UNAVAILABLE` metrics (consistent and inconsistent candidate declarations using `defn`), unregistered consistent all-`UNAVAILABLE` metrics, unregistered conflicting category / unit / both / incomparable stages (`metric_name not in selected_metrics`, `SEL-UNREGISTERED-DEFINITION-CONFLICT-01`, no `SEL-ALL-UNAVAILABLE-01`, no backfill reintroduction, unaffected metrics continue, existing active unknown-metric behavior unchanged), and explicit empty `stage_pool` result (`status == "empty"`).
+     - Observation permutation invariance, `PYTHONHASHSEED` invariance (`0`, `1`, `42`, `99999`) for `provenance_hash` (equivalent nonvolatile inputs) and timestamp-controlled `manifest.to_dict()`, JSON round-trip, and full 290-test unit regression.
 
 ---
 
 ## 12. Preserved Prior Decisions & Traceability Summary
 
-All prior accepted constraints (**R1–R8**, **A-01–A-08**, **F-01–F-14**, **B-01–B-05**, **C-01–C-05**, Rev 2.3 corrections, Rev 2.4 **F-01–F-03**, Rev 2.5 **F-01a–F-01c**, Rev 2.6 **F-01b–F-01c**, and Rev 2.7 **F-02** documentation count reconciliation) remain fully intact without silent relaxation.
+All prior accepted constraints (**R1–R8**, **A-01–A-08**, **F-01–F-14**, **B-01–B-05**, **C-01–C-05**, Rev 2.3 corrections, Rev 2.4 **F-01–F-03**, Rev 2.5 **F-01a–F-01c**, Rev 2.6 **F-01b–F-01c**, Rev 2.7 **F-02**, **D4-F01–F08**, **D4-R01–R07**, **C1/C2**, **CP1**, **OD-05 Option 1**, and **OD-06 Option A**) remain fully intact without silent relaxation.
 
 ---
 
@@ -462,7 +536,9 @@ All prior accepted constraints (**R1–R8**, **A-01–A-08**, **F-01–F-14**, *
 | **OD-01** | Root cause & sign convention of `clock_skew_setup` (`+0.00963377` JSON vs `-0.01` `.rpt`) | Directly observed in `baseline_2p80_6_report.json` vs `baseline_2p80_6_finish.rpt`. Remains explicitly `UNRESOLVED`; cross-role skew comparison emits `SKIPPED`. | Before enabling cross-role skew validation. |
 | **OD-02** | `finish__design__instance__area` filler behavior across configs | Verified duplicate key in `baseline_2p80_6_report.json` (`5885.64` w/ fill vs `4227.8` post-fill). `instance_area` vs `stdcell_area` check skipped unless fill compatibility is proven. | Before strict multi-PDK `XM-AREA-01`. |
 | **OD-03** | External GDS signoff DRC (`drc_violations` semantics & corner dependence) | No KLayout/Magic parser exists yet; remains `UNAVAILABLE` / `UNRESOLVED` with `corner_dependent=None`. | M1.5+ / DRC parser milestone. |
-| **OD-04** | Multi-source `CalculationInput` provenance vs Coordinator enrichment (`models.py`) | Single-source `CalculationInput` supports 1 `(source_file, sha256)`; equal-authority corroborating `clock_period` inputs with distinct hashes currently yield `UNAVAILABLE` (`C-05`). Confirm if future schema extension (`v2.1` / `calculation_inputs` multiple corroborating snapshots or Coordinator-only `clock_period_source_file`) is desired. | Prior to `M1.4d.4` implementation. |
+| **OD-04** | Multi-source `CalculationInput` provenance vs Coordinator enrichment (`models.py`) | **Approved: Option A** (`models.py` `v2.0.0` preserved; Case 2b deferral). | Closed for M1.4d. |
+| **OD-05** | Backend-equivalent incomparable maximal artifact stages (`FINISH` vs `GDS_EXPORT` under `STA`) | **Approved: Option 1 (Conservative Invalidation, `SEL-AMBIG-STAGE-01`)**; Option 2 (cross-stage pooling) rejected. | Approved for M1.4d.4 CP2. |
+| **OD-06** | Unregistered all-`UNAVAILABLE` metric with conflicting `category`/`unit` declarations | **Approved: Option A (Conservative omission + `SEL-UNREGISTERED-DEFINITION-CONFLICT-01` + full evidence in `selection_conflicts`)**; Option B (arbitrary representative) & Option C (schema extension) rejected. | Approved for M1.4d.4 CP2. |
 
 ---
 
@@ -471,9 +547,9 @@ All prior accepted constraints (**R1–R8**, **A-01–A-08**, **F-01–F-14**, *
 1. **`M1.4d.1` — DAG, Immutable Catalog (`MappingProxyType`), Corner/Scope/Lexical Models & Parser Registry**: `definitions.py`, `ParserRegistry` (`registry.py`), `test_metrics_definitions_and_parser_registry.py`.
 2. **`M1.4d.2` — Reconciled Normalizer**: `normalizer.py`, `test_metrics_normalizer.py`.
 3. **`M1.4d.3` — Four-Layer Validator**: `validator.py` (`TIM-INTRA-01`, `TIM-XREF-01`, pinned-ORFS count equivalence, `XM-*`, `CornerMode`), `test_metrics_validator.py`.
-4. **`M1.4d.4` — Coordinator, Type-Preserving Canonical Hashing & End-to-End Integration**: `registry.py` (`MetricsCoordinator`, `MetricsRegistry`, unequal/equal `clock_period` reconciliation, type-preserving `_encode_typed` hash for keys & containers), `__init__.py` exports, `test_metrics_registry.py` + synthetic malformed fixtures.
+4. **`M1.4d.4` — Coordinator, Type-Preserving Canonical Hashing & End-to-End Integration**: `registry.py` (`MetricsCoordinator` as sole orchestration class — no separate stateful `MetricsRegistry` class, unequal/equal `clock_period` reconciliation, type-preserving `_encode_typed` hash for keys & containers, and CP2 `OD-05` Option 1 stage-selection amendment), historical M1.4d.4 `__init__.py` exports (frozen during CP2), `test_metrics_registry.py` + synthetic malformed fixtures.
 
 ---
 
-**End of M1.4d Design Specification (Rev 2.7).**  
-**DESIGN SPECIFICATION ONLY — M1.4d.2+ IMPLEMENTATION NOT AUTHORIZED.** *F-02 catalog count reconciliation complete (`Rev 2.7`).*
+**End of M1.4d Design Specification (Rev 2.8).**
+**CLOSED / ACCEPTED — M1.4d COMPLETE (M1.4e NOT AUTHORIZED).** *M1.4d.1–M1.4d.4 (`3970bd71..4a0fd97f`), CP1 (`47de16ed`), and CP2 (`4a0fd97f`) passed independent acceptance audit (`ACCEPT`); `OD-01–OD-03` remain deferred (`UNRESOLVED`/`SKIPPED`/`UNAVAILABLE`); `OD-04` (`Option A`), `OD-05` (`Option 1`), and `OD-06` (`Option A`) are approved and implemented.*
