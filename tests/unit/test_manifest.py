@@ -580,12 +580,116 @@ def test_cp1_simultaneous_persistence_failures_not_suppressed(
     monkeypatch.setattr(Path, "replace", _fail_replace)
     monkeypatch.setattr(m, "save", _fail_save)
 
-    with pytest.raises(ManifestError) as exc_info:
+    with pytest.raises(OSError, match="workflow manifest disk full") as exc_info:
         m.persist_metrics_manifest(mm)
 
-    err_text = str(exc_info.value)
-    assert "disk full on replace" in err_text
-    assert "workflow manifest disk full" in err_text
+    assert exc_info.value.__cause__ is not None
+    assert "disk full on replace" in str(exc_info.value.__cause__)
     assert len(m.errors) >= 2
+    assert any("disk full on replace" in e for e in m.errors)
+    assert any("workflow manifest disk full" in e for e in m.errors)
+    assert m.metrics_extraction_status == "FAILED"
+    assert m.metrics == {}
     assert not (run_dir / "metrics_manifest.json.tmp").exists()
     assert not (run_dir / METRICS_MANIFEST_FILENAME).exists()
+
+
+def test_cp2_failed_and_skipped_legacy_metrics_consistency(tmp_path: Path) -> None:
+    # 1. set_metrics(nonempty) followed by set_metrics_outcome("FAILED" | "SKIPPED") clears metrics
+    for status in ("FAILED", "SKIPPED"):
+        run_dir = tmp_path / f"clear_on_{status}"
+        m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+        m.set_metrics({"cell_area": {"value": 42.0}})
+        m.set_metrics_outcome(status)
+        assert m.metrics == {}
+        assert Manifest.load(m.manifest_path)["metrics"] == {}
+        assert Manifest.load_metrics_manifest(m.manifest_path) is None
+
+        # Subsequent legacy metrics write rejected
+        with pytest.raises(ManifestError, match="Cannot record legacy metrics"):
+            m.set_metrics({"cell_area": {"value": 99.0}})
+        assert m.metrics == {}
+
+    # 2. Failed canonical persistence clears pre-existing incomplete legacy metrics
+    run_fail = tmp_path / "clear_on_canon_fail"
+    mf = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_fail)
+    mf.set_metrics({"cell_area": {"value": 42.0}})
+    with pytest.raises(ManifestError, match="Design mismatch"):
+        mf.persist_metrics_manifest(_make_canonical_manifest(run_fail, design_name="other"))
+    assert mf.metrics_extraction_status == "FAILED"
+    assert mf.metrics == {}
+    assert Manifest.load(mf.manifest_path)["metrics"] == {}
+
+    # 3. Contradictory serialized modern FAILED/SKIPPED manifest with non-empty metrics rejected
+    for status in ("FAILED", "SKIPPED"):
+        run_bad = tmp_path / f"bad_serialized_{status}"
+        mb = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_bad)
+        mb.set_metrics_outcome(status)
+        raw = json.loads(mb.manifest_path.read_text(encoding="utf-8"))
+        raw["metrics"] = {"cell_area": {"value": 42.0}}
+        mb.manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(ManifestError, match="legacy 'metrics' must be empty"):
+            Manifest.load_metrics_manifest(mb.manifest_path)
+
+    # 4. Successful LEGACY with non-empty metrics remains valid
+    run_leg = tmp_path / "valid_legacy"
+    ml = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_leg)
+    ml.set_metrics({"cell_area": {"value": 42.0}})
+    ml.set_metrics_outcome("LEGACY")
+    assert ml.metrics == {"cell_area": {"value": 42.0}}
+    assert Manifest.load_metrics_manifest(ml.manifest_path) is None
+
+
+@pytest.mark.parametrize("bad_ext", [["FAILED"], {"status": "FAILED"}, 1, True, "", "UNKNOWN", "failed", None])
+def test_cp2_extraction_status_type_validation(tmp_path: Path, bad_ext) -> None:
+    run_dir = tmp_path / "bad_ext_type"
+    m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+    before = m.manifest_path.read_text(encoding="utf-8")
+    with pytest.raises(ManifestError):
+        m.set_metrics_outcome(bad_ext)  # type: ignore[arg-type]
+    assert m.metrics_extraction_status is None
+    assert m.manifest_path.read_text(encoding="utf-8") == before
+
+    if bad_ext is not None:
+        raw = json.loads(before)
+        raw["metrics_extraction_status"] = bad_ext
+        m.manifest_path.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(ManifestError):
+            Manifest.load_metrics_manifest(m.manifest_path)
+
+
+def test_cp2_path_resolve_runtime_error_narrowly_normalized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = tmp_path / "resolve_loop"
+    m = Manifest(run_id="run_test_123", design_name="gcd", config_hash="h", run_dir=run_dir)
+    m.persist_metrics_manifest(_make_canonical_manifest(run_dir))
+
+    orig_resolve = Path.resolve
+
+    def _loop_on_linked(self: Path, strict: bool = False) -> Path:
+        if self.name == METRICS_MANIFEST_FILENAME:
+            raise RuntimeError("Symlink loop from 3.10-3.12")
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _loop_on_linked)
+    with pytest.raises(ManifestError, match="Failed to resolve linked metrics manifest"):
+        Manifest.load_metrics_manifest(m.manifest_path)
+
+    def _loop_on_wf(self: Path, strict: bool = False) -> Path:
+        if self.name == "manifest.json":
+            raise RuntimeError("Workflow symlink loop")
+        return orig_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _loop_on_wf)
+    with pytest.raises(ManifestError, match="Invalid manifest path"):
+        Manifest.load(m.manifest_path)
+    monkeypatch.setattr(Path, "resolve", orig_resolve)
+
+    # Unrelated RuntimeError in verify_provenance_hash is NOT broadly suppressed
+    monkeypatch.setattr(
+        "autosilix.manifest.verify_provenance_hash",
+        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unexpected internal bug")),
+    )
+    with pytest.raises(RuntimeError, match="unexpected internal bug"):
+        Manifest.load_metrics_manifest(m.manifest_path)

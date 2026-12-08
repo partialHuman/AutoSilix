@@ -100,9 +100,12 @@ class Manifest:
         self.save()
 
     def set_metrics(self, metrics: dict[str, dict[str, Any]]) -> None:
-        if self.metrics_extraction_status == "SUCCESS" or self._has_canonical_refs():
+        if (
+            self.metrics_extraction_status in ("SUCCESS", "FAILED", "SKIPPED")
+            or self._has_canonical_refs()
+        ):
             raise ManifestError(
-                "Cannot record legacy metrics when canonical metrics are already linked."
+                f"Cannot record legacy metrics when metrics_extraction_status={self.metrics_extraction_status!r}."
             )
         self.metrics = metrics
         self.save()
@@ -138,6 +141,11 @@ class Manifest:
         clear_canonical_refs: bool = True,
     ) -> None:
         """Record a non-SUCCESS metrics_extraction_status while enforcing valid transitions."""
+        if type(extraction_status) is not str:
+            raise ManifestError(
+                f"Invalid metrics_extraction_status type {type(extraction_status).__name__}; "
+                f"expected str, got {extraction_status!r}."
+            )
         if extraction_status == "SUCCESS":
             raise ManifestError(
                 "Cannot set metrics_extraction_status='SUCCESS' via set_metrics_outcome(); "
@@ -170,6 +178,8 @@ class Manifest:
                 "Cannot preserve canonical reference fields alongside non-SUCCESS extraction status."
             )
         self.metrics_extraction_status = extraction_status
+        if extraction_status in ("FAILED", "SKIPPED"):
+            self.metrics = {}
         if clear_canonical_refs:
             self._clear_canonical_metrics_refs()
         self.save()
@@ -270,6 +280,7 @@ class Manifest:
                     pass
             self._clear_canonical_metrics_refs()
             self.metrics_extraction_status = "FAILED"
+            self.metrics = {}
             self.errors.append(f"Canonical metrics persistence failed: {exc}")
             try:
                 self.save()
@@ -277,10 +288,9 @@ class Manifest:
                 self.errors.append(
                     f"Workflow manifest save also failed after canonical metrics failure: {save_exc}"
                 )
-                raise ManifestError(
-                    f"Canonical metrics persistence failed ({exc}) AND workflow manifest save failed ({save_exc}).",
-                    details=f"metrics_error={exc!r}; workflow_save_error={save_exc!r}",
-                ) from save_exc
+                if hasattr(save_exc, "add_note"):
+                    save_exc.add_note(f"Primary canonical metrics persistence error: {exc!r}")
+                raise save_exc from exc
             if isinstance(exc, ManifestError):
                 raise
             raise ManifestError(f"Canonical metrics persistence failed: {exc}") from exc
@@ -360,7 +370,7 @@ class Manifest:
         """Load and return manifest data dictionary."""
         try:
             p = Path(manifest_path).resolve()
-        except (TypeError, OSError, ValueError) as e:
+        except (TypeError, OSError, ValueError, RuntimeError) as e:
             raise ManifestError(f"Invalid manifest path {manifest_path!r}: {e}") from e
         if not p.is_file():
             raise ManifestError(f"Manifest file not found: {p}")
@@ -386,6 +396,12 @@ class Manifest:
         ext_status = data.get("metrics_extraction_status")
         wf_metrics = data.get("metrics")
 
+        if ext_status is not None and type(ext_status) is not str:
+            raise ManifestError(
+                f"Invalid metrics_extraction_status type {type(ext_status).__name__}; "
+                f"expected str or None, got {ext_status!r}."
+            )
+
         if ref_path is None:
             if any(v is not None for v in (ref_schema, ref_hash, ref_val_status)):
                 raise ManifestError(
@@ -399,6 +415,11 @@ class Manifest:
             if ext_status is not None and ext_status not in VALID_NON_SUCCESS_EXTRACTION_STATUSES:
                 raise ManifestError(
                     f"Invalid unlinked metrics_extraction_status {ext_status!r}."
+                )
+            if ext_status in ("FAILED", "SKIPPED") and wf_metrics not in (None, {}):
+                raise ManifestError(
+                    f"Inconsistent workflow manifest: legacy 'metrics' must be empty when "
+                    f"metrics_extraction_status={ext_status!r}."
                 )
             return None
 
@@ -433,7 +454,12 @@ class Manifest:
         try:
             if not linked_path.exists():
                 raise ManifestError(f"Linked metrics manifest file not found: {linked_path}")
-            resolved_linked = linked_path.resolve()
+            try:
+                resolved_linked = linked_path.resolve()
+            except (OSError, RuntimeError) as exc:
+                raise ManifestError(
+                    f"Failed to resolve linked metrics manifest at {linked_path}: {exc}"
+                ) from exc
             if resolved_linked.parent != run_dir or not resolved_linked.is_file():
                 raise ManifestError(
                     f"Linked metrics manifest escapes run directory or is not a file: {linked_path}"
