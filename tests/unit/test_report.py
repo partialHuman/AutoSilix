@@ -125,3 +125,202 @@ def test_report_fail_badge_present():
     md = ReportGenerator.generate_markdown(manifest_data)
     assert "FAIL" in md
     assert "PASS" not in md.split("Status")[1][:40]
+
+
+def _build_canonical_manifest(run_dir, *, validation_status="PASSED"):
+    from autosilix.metrics.models import (
+        CalculationInput,
+        MeasurementStatus,
+        MetricCategory,
+        MetricValue,
+        RunMetricsManifest,
+    )
+    from autosilix.metrics.registry import CANONICAL_HASH_VERSION, compute_canonical_provenance_hash
+
+    metrics = {
+        "measured_m": MetricValue(
+            name="measured_m",
+            category=MetricCategory.TIMING,
+            value=0.0,
+            unit="ns",
+            status=MeasurementStatus.MEASURED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256="a" * 64,
+        ),
+        "reported_m": MetricValue(
+            name="reported_m",
+            category=MetricCategory.AREA,
+            value=123.4,
+            unit="um^2",
+            status=MeasurementStatus.TOOL_REPORTED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256="a" * 64,
+        ),
+        "calc_m": MetricValue(
+            name="calc_m",
+            category=MetricCategory.TIMING,
+            value=250.0,
+            unit="MHz",
+            status=MeasurementStatus.CALCULATED,
+            stage="finish",
+            source_file=None,
+            calculation_formula="1000 / (period - wns)",
+            calculation_method="fmax_v1",
+            calculation_inputs=(
+                CalculationInput(
+                    name="clock_period",
+                    value=4.0,
+                    unit="ns",
+                    source_file="reports/6_report.json",
+                ),
+            ),
+        ),
+        "est_m": MetricValue(
+            name="est_m",
+            category=MetricCategory.POWER,
+            value=1.25,
+            unit="mW",
+            status=MeasurementStatus.ESTIMATED,
+            stage="finish",
+            source_file="reports/6_report.json",
+            source_file_sha256="a" * 64,
+            notes="Estimated from wireload model",
+        ),
+        "unavail_m": MetricValue(
+            name="unavail_m",
+            category=MetricCategory.DRC,
+            value=None,
+            unit="count",
+            status=MeasurementStatus.UNAVAILABLE,
+            stage="finish",
+            notes="No DRC report generated",
+        ),
+        "invalid_m": MetricValue(
+            name="invalid_m",
+            category=MetricCategory.AREA,
+            value=None,
+            unit="um^2",
+            status=MeasurementStatus.INVALID,
+            stage="finish",
+            validation_status="FAILED: SEL-AMBIG-STAGE-01",
+        ),
+    }
+    mm = RunMetricsManifest(
+        schema_version="2.0.0",
+        design_name="gcd",
+        run_id="run_canon_01",
+        platform="sky130hd",
+        stage="finish",
+        tool_backend="orfs",
+        provenance_hash=None,
+        source_file_hashes={"reports/6_report.json": "a" * 64},
+        metrics=metrics,
+        metadata={
+            "provenance_hash_version": CANONICAL_HASH_VERSION,
+            "validation_status": validation_status,
+            "orfs_provenance_status": "unknown",
+            "selection_diagnostics": [
+                {
+                    "code": "SEL-UNREGISTERED-DEFINITION-CONFLICT-01",
+                    "severity": "WARNING",
+                    "message": "Unregistered metric omitted per OD-06",
+                }
+            ],
+        },
+    )
+    mm.provenance_hash = compute_canonical_provenance_hash(mm.to_dict(), relative_to=run_dir)
+    return mm
+
+
+def test_canonical_v2_all_six_statuses_zero_null_and_diagnostics(tmp_path):
+    import json
+
+    from autosilix.manifest import Manifest
+
+    run_dir = tmp_path / "canon_report"
+    m = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="cfg_1", run_dir=run_dir)
+    m.set_requested_workflow_endpoint("finish")
+    mm = _build_canonical_manifest(run_dir, validation_status="FAILED")
+    m.persist_metrics_manifest(mm)
+    m.finalize("PASS")
+
+    paths = ReportGenerator.save_all_reports_from_manifest(m.manifest_path)
+    md = paths["markdown"].read_text(encoding="utf-8")
+    js = json.loads(paths["json"].read_text(encoding="utf-8"))
+    cs = paths["csv"].read_text(encoding="utf-8")
+
+    # Encoding safety
+    md.encode("utf-8")
+    md.encode("cp1252")
+    md.encode("ascii")
+
+    # All 6 statuses, zero value, null source_file, null values, independent outcomes, OD-06 diagnostics
+    for status_name in ("MEASURED", "TOOL_REPORTED", "CALCULATED", "ESTIMATED", "UNAVAILABLE", "INVALID"):
+        assert status_name in md
+        assert status_name in cs
+    assert "**0.0**" in md
+    assert "**INVALID**" in md
+    assert "**N/A**" in md
+    assert "`-`" in md
+    assert "SEL-UNREGISTERED-DEFINITION-CONFLICT-01" in md
+    assert "Metrics Extraction Status" in md and "`SUCCESS`" in md
+    assert "Metrics Validation Status" in md and "`FAILED`" in md
+    assert mm.provenance_hash in md
+
+    assert js["metrics_schema_version"] == "2.0.0"
+    assert js["metrics_extraction_status"] == "SUCCESS"
+    assert js["metrics_validation_status"] == "FAILED"
+    assert js["metrics"]["measured_m"]["value"] == 0.0
+    assert js["metrics"]["calc_m"]["source_file"] is None
+    assert js["diagnostics"]["selection_diagnostics"][0]["code"] == "SEL-UNREGISTERED-DEFINITION-CONFLICT-01"
+
+
+def test_report_failed_and_skipped_outcomes_and_invalid_link_no_fallback(tmp_path):
+    import json
+
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+    from autosilix.manifest import METRICS_MANIFEST_FILENAME, Manifest
+
+    for ext_status in ("FAILED", "SKIPPED"):
+        d = tmp_path / f"run_{ext_status}"
+        m = Manifest(run_id=f"r_{ext_status}", design_name="gcd", config_hash="h", run_dir=d)
+        m.set_metrics_outcome(ext_status)
+        m.finalize("PASS")
+        data, mm = ReportGenerator.load_report_inputs(m.manifest_path)
+        assert mm is None
+        md = ReportGenerator.generate_markdown(data, metrics_manifest=mm)
+        assert f"No metrics extracted ({ext_status})" in md
+        assert f"`{ext_status}`" in md
+
+    # Corrupt linked manifest must raise ManifestError rather than falling back to legacy metrics
+    bad_dir = tmp_path / "bad_link_report"
+    mb = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="h", run_dir=bad_dir)
+    mmb = _build_canonical_manifest(bad_dir)
+    mb.persist_metrics_manifest(mmb)
+    raw = json.loads((bad_dir / METRICS_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    raw["metrics"]["reported_m"]["value"] = 9999.0
+    (bad_dir / METRICS_MANIFEST_FILENAME).write_text(json.dumps(raw), encoding="utf-8")
+
+    with pytest.raises(ManifestError, match="MISMATCH"):
+        ReportGenerator.save_all_reports_from_manifest(mb.manifest_path)
+
+
+def test_legacy_report_null_source_file_guard():
+    manifest_data = {
+        "run_id": "leg_01",
+        "design_name": "gcd",
+        "status": "PASS",
+        "metrics_extraction_status": "LEGACY",
+        "metrics": {
+            "cell_area": {"value": 0.0, "unit": "um^2", "stage": "synthesis", "source_file": None}
+        },
+    }
+    md = ReportGenerator.generate_markdown(manifest_data)
+    assert "**0.0**" in md
+    assert "`-`" in md
+    csv_out = ReportGenerator.generate_csv_metrics(manifest_data)
+    assert "cell_area,0.0,um^2,synthesis," in csv_out
