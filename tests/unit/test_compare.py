@@ -315,3 +315,161 @@ def test_compare_invalid_canonical_link_raises_without_mutating(tmp_path):
         RunComparator.compare_runs(pa, pb)
     assert pa.read_text(encoding="utf-8") == before_a
     assert pb.read_text(encoding="utf-8") == before_b
+
+
+def test_cp1_f01_conflicting_calculation_input_scopes(tmp_path):
+    from autosilix.metrics.models import (
+        CalculationInput,
+        MeasurementStatus,
+        MetricCategory,
+        MetricValue,
+    )
+
+    ci_signoff = CalculationInput("a", 1.0, "ns", "r.json", analysis_scope="signoff")
+    ci_sta = CalculationInput("b", 2.0, "ns", "r.json", analysis_scope="sta_constrained")
+
+    def _mv(inputs):
+        return MetricValue(
+            name="fmax",
+            category=MetricCategory.TIMING,
+            value=100.0,
+            unit="MHz",
+            status=MeasurementStatus.CALCULATED,
+            stage="finish",
+            calculation_formula="f",
+            calculation_method="m",
+            calculation_inputs=tuple(inputs),
+        )
+
+    p_one = _create_canonical_run(tmp_path, "f01_one", metrics={"fmax": _mv([ci_signoff])})
+    p_agree = _create_canonical_run(tmp_path, "f01_agree", metrics={"fmax": _mv([ci_signoff, ci_signoff])})
+    p_conf_a = _create_canonical_run(tmp_path, "f01_conf_a", metrics={"fmax": _mv([ci_signoff, ci_sta])})
+    p_conf_b = _create_canonical_run(tmp_path, "f01_conf_b", metrics={"fmax": _mv([ci_signoff, ci_sta])})
+    p_explicit_conflict = _create_canonical_run(
+        tmp_path,
+        "f01_exp_conf",
+        metrics={"fmax": _mv([ci_signoff])},
+        metadata={"metric_scopes": {"fmax": "sta_constrained"}},
+    )
+
+    assert RunComparator.compare_runs(p_one, p_agree)["metrics"][0]["comparable"] is True
+    for left, right in ((p_conf_a, p_conf_b), (p_conf_a, p_one), (p_explicit_conflict, p_one)):
+        row = RunComparator.compare_runs(left, right)["metrics"][0]
+        assert row["comparable"] is False
+        assert row["incomparable_reason"] == "scope_mismatch"
+        assert row["delta"] is None
+
+
+def test_cp1_f02_numerical_overflow_and_finite_safety(tmp_path):
+    for label, va, vb in (
+        ("sub_overflow", -1e308, 1e308),
+        ("pct_overflow", 1e-308, 1e308),
+        ("huge_int", 10**400, 1),
+        ("num_str", "100", "200"),
+        ("nonnum_str", "abc", "def"),
+        ("none_val", None, 1.0),
+    ):
+        pa = create_mock_manifest(tmp_path, f"{label}_a", "gcd", {"m": {"value": va, "unit": "u"}})
+        pb = create_mock_manifest(tmp_path, f"{label}_b", "gcd", {"m": {"value": vb, "unit": "u"}})
+        res = RunComparator.compare_runs(pa, pb)
+        row = res["metrics"][0]
+        assert row["comparable"] is False
+        assert row["incomparable_reason"] == "non_finite_or_bool"
+        assert row["delta"] is None
+        assert row["pct_change"] is None
+        json.dumps(res, allow_nan=False)
+        md = RunComparator.generate_markdown(res)
+        assert "Infinity" not in md and "NaN" not in md
+
+
+def test_cp1_f03_extraction_outcome_and_schema_distinction(tmp_path):
+    from autosilix.manifest import Manifest
+
+    for ext in ("FAILED", "SKIPPED"):
+        d = tmp_path / f"run_{ext}"
+        m = Manifest(run_id=f"r_{ext}", design_name="gcd", config_hash="h", run_dir=d)
+        m.set_metrics_outcome(ext)
+        m.finalize("PASS")
+        p_canon = _create_canonical_run(tmp_path, f"canon_for_{ext}", metadata={"validation_status": "FAILED"})
+        res = RunComparator.compare_runs(m.manifest_path, p_canon)
+        assert res["run_a"]["metrics_schema_version"] is None
+        assert res["run_a"]["metrics_extraction_status"] == ext
+        assert res["run_b"]["metrics_schema_version"] == "2.0.0"
+        assert res["run_b"]["metrics_validation_status"] == "FAILED"
+        md = RunComparator.generate_markdown(res)
+        assert "Extraction Status" in md
+        assert ext in md
+
+    # Empty modern initial vs populated historical v1 vs explicit empty LEGACY
+    p_init = create_mock_manifest(tmp_path, "init_empty", "gcd", {})
+    p_hist = create_mock_manifest(tmp_path, "hist_pop", "gcd", {"cell_area": {"value": 10.0, "unit": "um^2"}})
+    d_leg = tmp_path / "leg_empty"
+    ml = Manifest(run_id="leg_empty", design_name="gcd", config_hash="h", run_dir=d_leg)
+    ml.set_metrics_outcome("LEGACY")
+    ml.finalize("PASS")
+
+    res_init_hist = RunComparator.compare_runs(p_init, p_hist)
+    assert res_init_hist["run_a"]["metrics_schema_version"] is None
+    assert res_init_hist["run_b"]["metrics_schema_version"] == "1.0.0"
+    res_leg = RunComparator.compare_runs(ml.manifest_path, p_hist)
+    assert res_leg["run_a"]["metrics_schema_version"] == "1.0.0"
+    assert res_leg["run_a"]["metrics_extraction_status"] == "LEGACY"
+
+
+def test_cp1_f04_per_run_unit_and_status_visibility(tmp_path):
+    from autosilix.metrics.models import MeasurementStatus, MetricCategory, MetricValue
+
+    pa = _create_canonical_run(
+        tmp_path,
+        "u_a",
+        metrics={
+            "area": MetricValue("area", MetricCategory.AREA, 10.0, "um^2", MeasurementStatus.MEASURED, "finish", source_file="r.json", source_file_sha256="a" * 64),
+            "only_a": MetricValue("only_a", MetricCategory.AREA, 5.0, "um^2", MeasurementStatus.TOOL_REPORTED, "finish", source_file="r.json", source_file_sha256="a" * 64),
+        },
+    )
+    pb = _create_canonical_run(
+        tmp_path,
+        "u_b",
+        metrics={
+            "area": MetricValue("area", MetricCategory.AREA, 10.0, "mm^2", MeasurementStatus.TOOL_REPORTED, "finish", source_file="r.json", source_file_sha256="a" * 64),
+        },
+    )
+    res = RunComparator.compare_runs(pa, pb)
+    area = next(m for m in res["metrics"] if m["metric"] == "area")
+    assert area["unit"] == "um^2 vs mm^2"
+    assert area["unit_a"] == "um^2"
+    assert area["unit_b"] == "mm^2"
+    assert area["status_a"] == "MEASURED"
+    assert area["status_b"] == "TOOL_REPORTED"
+    assert area["incomparable_reason"] == "unit_mismatch"
+    md = RunComparator.generate_markdown(res)
+    assert "um^2 vs mm^2" in md
+    assert "MEASURED" in md and "TOOL_REPORTED" in md
+    csv_out = RunComparator.generate_csv(res)
+    assert "unit_a,unit_b,status_a,status_b" in csv_out
+
+
+@pytest.mark.parametrize(
+    ("raw_status", "expected_comp", "expected_reason"),
+    [
+        ("MEASURED", True, None),
+        ("TOOL_REPORTED", True, None),
+        ("CALCULATED", True, None),
+        ("ESTIMATED", False, "estimated_status"),
+        ("UNAVAILABLE", False, "unavailable_status"),
+        ("INVALID", False, "invalid_status"),
+        ("BOGUS", False, "invalid_status"),
+        ("measured", False, "invalid_status"),
+        ("", False, "invalid_status"),
+        (123, False, "invalid_status"),
+        (True, False, "invalid_status"),
+        (["MEASURED"], False, "invalid_status"),
+        ({"s": 1}, False, "invalid_status"),
+    ],
+)
+def test_cp1_f05_legacy_status_validation(tmp_path, raw_status, expected_comp, expected_reason):
+    pa = create_mock_manifest(tmp_path, "leg_st_a", "gcd", {"x": {"value": 10.0, "unit": "u", "status": raw_status}})
+    pb = create_mock_manifest(tmp_path, "leg_st_b", "gcd", {"x": {"value": 20.0, "unit": "u"}})
+    row = RunComparator.compare_runs(pa, pb)["metrics"][0]
+    assert row["comparable"] is expected_comp
+    assert row["incomparable_reason"] == expected_reason

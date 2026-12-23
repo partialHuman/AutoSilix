@@ -324,3 +324,75 @@ def test_legacy_report_null_source_file_guard():
     assert "`-`" in md
     csv_out = ReportGenerator.generate_csv_metrics(manifest_data)
     assert "cell_area,0.0,um^2,synthesis," in csv_out
+
+
+def test_cp1_f06_reporting_integrity_boundary_and_json_fields(tmp_path):
+    import json
+
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+    from autosilix.manifest import METRICS_MANIFEST_FILENAME, Manifest
+    from autosilix.metrics.definitions import CanonicalStage, CornerMode
+    from autosilix.metrics.registry import ExtractionContext, MetricsCoordinator
+
+    # 1. JSON summary includes requested_workflow_endpoint and orfs_provenance_status
+    run_dir = tmp_path / "coord_rep"
+    m = Manifest(run_id="coord_01", design_name="gcd", config_hash="h", run_dir=run_dir)
+    m.set_requested_workflow_endpoint("finish")
+    coord = MetricsCoordinator()
+    mm = coord.extract(
+        run_dir=run_dir,
+        design_name="gcd",
+        run_id="coord_01",
+        platform="sky130hd",
+        context=ExtractionContext(
+            requested_stage=CanonicalStage.FINISH,
+            executed_stages=(CanonicalStage.FINISH,),
+            strict_dag=False,
+            tool_backend="orfs",
+            orfs_commit=None,
+            corner_mode=CornerMode.SINGLE,
+            corner=None,
+        ),
+    )
+    m.persist_metrics_manifest(mm)
+    m.finalize("PASS")
+
+    paths = ReportGenerator.save_all_reports_from_manifest(m.manifest_path)
+    js = json.loads(paths["json"].read_text(encoding="utf-8"))
+    assert js["requested_workflow_endpoint"] == "finish"
+    assert js["orfs_provenance_status"] == "unknown"
+
+    # 2. save_all_reports rejects supplied RunMetricsManifest from another run/design BEFORE writing files
+    third_dir = tmp_path / "third_run"
+    m3 = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="h", run_dir=third_dir)
+    mm3 = _build_canonical_manifest(third_dir)
+    m3.persist_metrics_manifest(mm3)
+
+    # Supplying mm3 against m (coord_01) must fail BEFORE overwriting reports
+    out_bypass = tmp_path / "bypass_check"
+    mb = Manifest(run_id="coord_01", design_name="gcd", config_hash="h", run_dir=out_bypass)
+    mb.persist_metrics_manifest(mm)
+    mb_data = Manifest.load(mb.manifest_path)
+    with pytest.raises(ManifestError):
+        ReportGenerator.save_all_reports(mb_data, out_bypass, metrics_manifest=mm3)
+    assert not (out_bypass / "reports" / "summary.md").exists()
+
+    # 3. Corrupted on-disk metrics_manifest.json cannot be bypassed even by passing valid mm object
+    raw_mm = json.loads((out_bypass / METRICS_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    raw_mm["metrics"]["stdcell_area"]["notes"] = "tampered"
+    (out_bypass / METRICS_MANIFEST_FILENAME).write_text(json.dumps(raw_mm), encoding="utf-8")
+    with pytest.raises(ManifestError, match="MISMATCH"):
+        ReportGenerator.save_all_reports(mb_data, out_bypass, metrics_manifest=mm)
+    assert not (out_bypass / "reports" / "summary.md").exists()
+
+    # 4. In-memory renderers reject explicit canonical link without RunMetricsManifest and vice versa
+    with pytest.raises(ManifestError, match="requires a verified RunMetricsManifest"):
+        ReportGenerator.generate_markdown(mb_data, metrics_manifest=None)
+    with pytest.raises(ManifestError, match="without metrics_manifest_path"):
+        ReportGenerator.generate_json_summary({"run_id": "x", "design_name": "gcd", "metrics": {}}, metrics_manifest=mm)
+
+    # 5. save_all_reports_from_manifest normalizes invalid path to ManifestError
+    with pytest.raises(ManifestError):
+        ReportGenerator.save_all_reports_from_manifest(tmp_path / "nonexistent" / "manifest.json")

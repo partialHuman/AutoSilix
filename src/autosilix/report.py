@@ -8,8 +8,68 @@ import json
 from pathlib import Path
 from typing import Any
 
+from autosilix.exceptions import ManifestError
 from autosilix.manifest import Manifest
 from autosilix.metrics.models import MeasurementStatus, MetricValue, RunMetricsManifest
+
+
+def _validate_in_memory_render_inputs(
+    manifest_data: dict[str, Any],
+    metrics_manifest: RunMetricsManifest | None,
+) -> None:
+    """Validate workflow/canonical pairing for trusted in-memory rendering helpers."""
+    ref_path = manifest_data.get("metrics_manifest_path")
+    if ref_path is None:
+        if metrics_manifest is not None:
+            raise ManifestError(
+                "RunMetricsManifest supplied for workflow manifest without metrics_manifest_path."
+            )
+        return
+    if metrics_manifest is None:
+        raise ManifestError(
+            "Explicit canonical metrics_manifest_path requires a verified RunMetricsManifest."
+        )
+    if not isinstance(metrics_manifest, RunMetricsManifest):
+        raise ManifestError(
+            f"Expected RunMetricsManifest, got {type(metrics_manifest).__name__}."
+        )
+    if manifest_data.get("metrics_extraction_status") != "SUCCESS":
+        raise ManifestError(
+            f"Inconsistent linked metrics_manifest_path with metrics_extraction_status="
+            f"{manifest_data.get('metrics_extraction_status')!r}."
+        )
+    if metrics_manifest.schema_version != "2.0.0":
+        raise ManifestError(
+            f"Unsupported canonical metrics schema_version: {metrics_manifest.schema_version!r}."
+        )
+    if metrics_manifest.run_id != manifest_data.get("run_id"):
+        raise ManifestError(
+            f"Linked metrics run_id mismatch: workflow={manifest_data.get('run_id')!r}, "
+            f"metrics={metrics_manifest.run_id!r}."
+        )
+    if metrics_manifest.design_name != manifest_data.get("design_name"):
+        raise ManifestError(
+            f"Linked metrics design_name mismatch: workflow={manifest_data.get('design_name')!r}, "
+            f"metrics={metrics_manifest.design_name!r}."
+        )
+    if manifest_data.get("metrics_schema_version") != metrics_manifest.schema_version:
+        raise ManifestError(
+            f"Linked metrics_schema_version mismatch: workflow={manifest_data.get('metrics_schema_version')!r}, "
+            f"metrics={metrics_manifest.schema_version!r}."
+        )
+    ref_hash = manifest_data.get("metrics_provenance_hash")
+    if (
+        not isinstance(ref_hash, str)
+        or not isinstance(metrics_manifest.provenance_hash, str)
+        or ref_hash.lower() != metrics_manifest.provenance_hash.lower()
+    ):
+        raise ManifestError("Linked metrics_provenance_hash mismatch with supplied RunMetricsManifest.")
+    if manifest_data.get("metrics_validation_status") != metrics_manifest.metadata.get("validation_status"):
+        raise ManifestError("Linked metrics_validation_status mismatch with supplied RunMetricsManifest.")
+    if manifest_data.get("metrics") not in (None, {}):
+        raise ManifestError(
+            "Inconsistent workflow manifest: legacy 'metrics' must be empty when canonical metrics are linked."
+        )
 
 
 def _format_source_file(source_file: str | None) -> str:
@@ -57,7 +117,10 @@ class ReportGenerator:
     @classmethod
     def save_all_reports_from_manifest(cls, manifest_path: str | Path) -> dict[str, Path]:
         """Load verified manifest inputs from disk and generate all report formats in run_dir."""
-        p = Path(manifest_path).resolve()
+        try:
+            p = Path(manifest_path).resolve()
+        except (TypeError, OSError, ValueError, RuntimeError) as exc:
+            raise ManifestError(f"Invalid manifest path {manifest_path!r}: {exc}") from exc
         manifest_data, metrics_manifest = cls.load_report_inputs(p)
         return cls.save_all_reports(
             manifest_data,
@@ -71,7 +134,8 @@ class ReportGenerator:
         *,
         metrics_manifest: RunMetricsManifest | None = None,
     ) -> str:
-        """Create a human-readable GitHub-flavored Markdown report."""
+        """Render Markdown report from trusted in-memory inputs (validated for pairing consistency)."""
+        _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
         run_id = manifest_data.get("run_id", "unknown")
         design = manifest_data.get("design_name", "unknown")
         status = manifest_data.get("status", "UNKNOWN")
@@ -229,7 +293,8 @@ class ReportGenerator:
         *,
         metrics_manifest: RunMetricsManifest | None = None,
     ) -> str:
-        """Create a formatted JSON string summary of the run and metrics."""
+        """Render JSON summary from trusted in-memory inputs (validated for pairing consistency)."""
+        _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
         if metrics_manifest is not None:
             metrics_payload: dict[str, Any] = {
                 k: {
@@ -244,6 +309,7 @@ class ReportGenerator:
             schema_version: str | None = metrics_manifest.schema_version
             val_status = metrics_manifest.metadata.get("validation_status")
             prov_hash = metrics_manifest.provenance_hash
+            orfs_prov = metrics_manifest.metadata.get("orfs_provenance_status")
         else:
             metrics_payload = {
                 k: {"value": v.get("value"), "unit": v.get("unit")}
@@ -254,6 +320,7 @@ class ReportGenerator:
             )
             val_status = manifest_data.get("metrics_validation_status")
             prov_hash = manifest_data.get("metrics_provenance_hash")
+            orfs_prov = None
 
         summary: dict[str, Any] = {
             "run_id": manifest_data.get("run_id"),
@@ -261,10 +328,12 @@ class ReportGenerator:
             "status": manifest_data.get("status"),
             "duration_seconds": manifest_data.get("duration_seconds"),
             "config_hash": manifest_data.get("config_hash"),
+            "requested_workflow_endpoint": manifest_data.get("requested_workflow_endpoint"),
             "metrics_schema_version": schema_version,
             "metrics_extraction_status": manifest_data.get("metrics_extraction_status"),
             "metrics_validation_status": val_status,
             "metrics_provenance_hash": prov_hash,
+            "orfs_provenance_status": orfs_prov,
             "stages": {
                 k: {"state": v.get("state"), "duration_seconds": v.get("duration_seconds")}
                 for k, v in manifest_data.get("stages", {}).items()
@@ -283,7 +352,8 @@ class ReportGenerator:
         *,
         metrics_manifest: RunMetricsManifest | None = None,
     ) -> str:
-        """Export metrics as CSV string."""
+        """Export metrics as CSV string from trusted in-memory inputs."""
+        _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
         output = io.StringIO()
         writer = csv.writer(output)
         run_id = manifest_data.get("run_id", "")
@@ -338,9 +408,25 @@ class ReportGenerator:
         *,
         metrics_manifest: RunMetricsManifest | None = None,
     ) -> dict[str, Path]:
-        """Generate and save Markdown, JSON, and CSV reports inside run_dir."""
-        if metrics_manifest is None and manifest_data.get("metrics_manifest_path") is not None:
-            metrics_manifest = Manifest.load_metrics_manifest(Path(run_dir) / "manifest.json")
+        """Verify any explicit canonical link on disk and save Markdown, JSON, and CSV reports."""
+        if manifest_data.get("metrics_manifest_path") is not None:
+            verified_mm = Manifest.load_metrics_manifest(Path(run_dir) / "manifest.json")
+            if verified_mm is None:
+                raise ManifestError("Canonical metrics_manifest_path could not be verified on disk.")
+            if metrics_manifest is not None:
+                _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
+                if (
+                    metrics_manifest.provenance_hash != verified_mm.provenance_hash
+                    or metrics_manifest.run_id != verified_mm.run_id
+                    or metrics_manifest.design_name != verified_mm.design_name
+                    or metrics_manifest.schema_version != verified_mm.schema_version
+                ):
+                    raise ManifestError(
+                        "Supplied RunMetricsManifest does not match verified on-disk metrics_manifest.json."
+                    )
+            metrics_manifest = verified_mm
+        else:
+            _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
 
         md_text = cls.generate_markdown(manifest_data, metrics_manifest=metrics_manifest)
         json_text = cls.generate_json_summary(manifest_data, metrics_manifest=metrics_manifest)
