@@ -396,3 +396,122 @@ def test_cp1_f06_reporting_integrity_boundary_and_json_fields(tmp_path):
     # 5. save_all_reports_from_manifest normalizes invalid path to ManifestError
     with pytest.raises(ManifestError):
         ReportGenerator.save_all_reports_from_manifest(tmp_path / "nonexistent" / "manifest.json")
+
+
+def test_cp2_f01_authoritative_persisted_workflow_prevents_bypass_and_downgrade(tmp_path):
+    import copy
+    import json
+
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+    from autosilix.manifest import METRICS_MANIFEST_FILENAME, Manifest
+
+    # 1. Corrupt disk metrics_manifest.json: caller dict stripping/nulling/downgrading ref must raise ManifestError
+    #    and preserve existing report bytes byte-for-byte.
+    d1 = tmp_path / "cp2_f01_corrupt"
+    m1 = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="h", run_dir=d1)
+    m1.set_requested_workflow_endpoint("finish")
+    m1.persist_metrics_manifest(_build_canonical_manifest(d1))
+    m1.finalize("PASS")
+
+    orig_paths = ReportGenerator.save_all_reports_from_manifest(m1.manifest_path)
+    orig_bytes = {k: p.read_bytes() for k, p in orig_paths.items()}
+    persisted = Manifest.load(m1.manifest_path)
+
+    raw_mm = json.loads((d1 / METRICS_MANIFEST_FILENAME).read_text(encoding="utf-8"))
+    raw_mm["metrics"]["reported_m"]["value"] = 88888.0
+    (d1 / METRICS_MANIFEST_FILENAME).write_text(json.dumps(raw_mm), encoding="utf-8")
+
+    d_stripped = copy.deepcopy(persisted)
+    d_stripped.pop("metrics_manifest_path", None)
+    d_nulled = copy.deepcopy(persisted)
+    d_nulled["metrics_manifest_path"] = None
+    d_legacy = copy.deepcopy(persisted)
+    d_legacy["metrics_manifest_path"] = None
+    d_legacy["metrics_extraction_status"] = "LEGACY"
+    d_legacy["metrics_schema_version"] = None
+    d_legacy["metrics_provenance_hash"] = None
+    d_legacy["metrics_validation_status"] = None
+    d_legacy["metrics"] = {"cell_area": {"value": 1.0, "unit": "um^2", "stage": "synth"}}
+
+    for bad_caller in (d_stripped, d_nulled, d_legacy):
+        with pytest.raises(ManifestError):
+            ReportGenerator.save_all_reports(bad_caller, d1)
+        assert {k: p.read_bytes() for k, p in orig_paths.items()} == orig_bytes
+
+    # 2. Intact disk canonical run: caller downgrade to LEGACY must raise ManifestError and preserve bytes
+    d2 = tmp_path / "cp2_f01_intact"
+    m2 = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="h", run_dir=d2)
+    m2.set_requested_workflow_endpoint("finish")
+    m2.persist_metrics_manifest(_build_canonical_manifest(d2))
+    m2.finalize("PASS")
+    intact_paths = ReportGenerator.save_all_reports_from_manifest(m2.manifest_path)
+    intact_bytes = {k: p.read_bytes() for k, p in intact_paths.items()}
+
+    with pytest.raises(ManifestError, match="contradicts persisted manifest.json"):
+        ReportGenerator.save_all_reports(d_legacy, d2)
+    assert {k: p.read_bytes() for k, p in intact_paths.items()} == intact_bytes
+
+    # 3. Malformed persisted manifest.json is rejected rather than treated as absent
+    d3 = tmp_path / "cp2_f01_malformed"
+    d3.mkdir()
+    (d3 / "manifest.json").write_text("{bad json", encoding="utf-8")
+    with pytest.raises(ManifestError):
+        ReportGenerator.save_all_reports({"run_id": "x", "design_name": "gcd", "metrics": {}}, d3)
+
+
+def test_cp2_f02_supplied_canonical_object_tampering_and_volatile_fields(tmp_path):
+    from dataclasses import replace
+
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+    from autosilix.manifest import Manifest
+
+    d = tmp_path / "cp2_f02"
+    m = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="h", run_dir=d)
+    m.set_requested_workflow_endpoint("finish")
+    mm = _build_canonical_manifest(d)
+    m.persist_metrics_manifest(mm)
+    m.finalize("PASS")
+
+    orig_paths = ReportGenerator.save_all_reports_from_manifest(m.manifest_path)
+    orig_bytes = {k: p.read_bytes() for k, p in orig_paths.items()}
+    wf_data = Manifest.load(m.manifest_path)
+
+    # 1. Tampered supplied canonical content with unchanged provenance_hash is REJECTED (not silently replaced)
+    tampered_mv = replace(mm.metrics["reported_m"], value=99999.0)
+    mm_tampered = replace(mm, metrics={**mm.metrics, "reported_m": tampered_mv})
+    with pytest.raises(ManifestError, match="integrity check failed: MISMATCH"):
+        ReportGenerator.save_all_reports(wf_data, d, metrics_manifest=mm_tampered)
+    assert {k: p.read_bytes() for k, p in orig_paths.items()} == orig_bytes
+
+    # 2. Supplied object differing only in volatile created_at passes verification
+    mm_volatile = replace(mm, created_at="2099-01-01T00:00:00+00:00")
+    out = ReportGenerator.save_all_reports(wf_data, d, metrics_manifest=mm_volatile)
+    assert all(p.is_file() for p in out.values())
+
+
+def test_cp2_f03_no_report_files_created_on_initially_empty_dir_rejection(tmp_path):
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+    from autosilix.manifest import METRICS_MANIFEST_FILENAME
+
+    empty_dir = tmp_path / "cp2_f03_empty"
+    empty_dir.mkdir()
+    fake_canon = {
+        "run_id": "run_canon_01",
+        "design_name": "gcd",
+        "status": "PASS",
+        "metrics_manifest_path": METRICS_MANIFEST_FILENAME,
+        "metrics_extraction_status": "SUCCESS",
+        "metrics_schema_version": "2.0.0",
+        "metrics_provenance_hash": "a" * 64,
+        "metrics_validation_status": "PASSED",
+        "metrics": {},
+    }
+    with pytest.raises(ManifestError, match="Persisted manifest.json is required"):
+        ReportGenerator.save_all_reports(fake_canon, empty_dir)
+    assert list(empty_dir.iterdir()) == []

@@ -8,9 +8,88 @@ import json
 from pathlib import Path
 from typing import Any
 
-from autosilix.exceptions import ManifestError
+from autosilix.exceptions import AutoSilixError, ManifestError
 from autosilix.manifest import Manifest
 from autosilix.metrics.models import MeasurementStatus, MetricValue, RunMetricsManifest
+from autosilix.metrics.registry import (
+    _VOLATILE_HASH_KEYS,
+    CanonicalHashCollisionError,
+    UnsupportedHashVersionError,
+    verify_provenance_hash,
+)
+
+_AUTHORITATIVE_WF_FIELDS = (
+    "run_id",
+    "design_name",
+    "metrics_manifest_path",
+    "metrics_schema_version",
+    "metrics_provenance_hash",
+    "metrics_extraction_status",
+    "metrics_validation_status",
+    "metrics",
+)
+
+
+def _strip_volatile_keys(val: Any) -> Any:
+    """Recursively remove canon_typed_v1 volatile keys before non-volatile equality checks."""
+    if isinstance(val, dict):
+        return {
+            k: _strip_volatile_keys(v)
+            for k, v in val.items()
+            if not (type(k) is str and k in _VOLATILE_HASH_KEYS)
+        }
+    if isinstance(val, list):
+        return [_strip_volatile_keys(item) for item in val]
+    return val
+
+
+def _verify_supplied_canonical_object(mm: RunMetricsManifest, run_dir: Path) -> None:
+    """Strictly verify canonical content integrity of a caller-supplied RunMetricsManifest."""
+    if not isinstance(mm, RunMetricsManifest):
+        raise ManifestError(f"Expected RunMetricsManifest, got {type(mm).__name__}.")
+    try:
+        verdict = verify_provenance_hash(mm, relative_to=run_dir, strict_version=True)
+    except (
+        UnsupportedHashVersionError,
+        CanonicalHashCollisionError,
+        ValueError,
+        TypeError,
+        OSError,
+        AutoSilixError,
+    ) as exc:
+        raise ManifestError(
+            f"Supplied canonical metrics manifest provenance verification error: {exc}"
+        ) from exc
+    if verdict != "VERIFIED":
+        raise ManifestError(
+            f"Supplied canonical metrics manifest integrity check failed: {verdict}"
+        )
+
+
+def _validate_caller_matches_disk_workflow(
+    caller_data: dict[str, Any],
+    disk_data: dict[str, Any],
+) -> None:
+    """Reject caller workflow dictionaries that contradict persisted authoritative manifest.json."""
+    if disk_data.get("metrics_manifest_path") is not None:
+        for field in _AUTHORITATIVE_WF_FIELDS:
+            if caller_data.get(field) != disk_data.get(field):
+                raise ManifestError(
+                    f"Caller workflow manifest field {field!r} contradicts persisted manifest.json: "
+                    f"caller={caller_data.get(field)!r}, persisted={disk_data.get(field)!r}."
+                )
+        return
+
+    if caller_data.get("metrics_manifest_path") is not None:
+        raise ManifestError(
+            "Caller workflow manifest claims metrics_manifest_path while persisted manifest.json is unlinked."
+        )
+    for field in ("run_id", "design_name", "metrics_extraction_status"):
+        if caller_data.get(field) != disk_data.get(field):
+            raise ManifestError(
+                f"Caller workflow manifest field {field!r} contradicts persisted manifest.json: "
+                f"caller={caller_data.get(field)!r}, persisted={disk_data.get(field)!r}."
+            )
 
 
 def _validate_in_memory_render_inputs(
@@ -408,33 +487,61 @@ class ReportGenerator:
         *,
         metrics_manifest: RunMetricsManifest | None = None,
     ) -> dict[str, Path]:
-        """Verify any explicit canonical link on disk and save Markdown, JSON, and CSV reports."""
-        if manifest_data.get("metrics_manifest_path") is not None:
-            verified_mm = Manifest.load_metrics_manifest(Path(run_dir) / "manifest.json")
-            if verified_mm is None:
-                raise ManifestError("Canonical metrics_manifest_path could not be verified on disk.")
-            if metrics_manifest is not None:
-                _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
-                if (
-                    metrics_manifest.provenance_hash != verified_mm.provenance_hash
-                    or metrics_manifest.run_id != verified_mm.run_id
-                    or metrics_manifest.design_name != verified_mm.design_name
-                    or metrics_manifest.schema_version != verified_mm.schema_version
-                ):
+        """Verify authoritative persisted manifest/canonical link and save reports in run_dir."""
+        try:
+            run_dir_path = Path(run_dir).resolve()
+        except (TypeError, OSError, ValueError, RuntimeError) as exc:
+            raise ManifestError(f"Invalid run_dir {run_dir!r}: {exc}") from exc
+
+        wf_manifest_path = run_dir_path / "manifest.json"
+        try:
+            wf_exists = wf_manifest_path.exists() or wf_manifest_path.is_symlink()
+        except OSError as exc:
+            raise ManifestError(
+                f"Cannot inspect persisted workflow manifest at {wf_manifest_path}: {exc}"
+            ) from exc
+
+        if wf_exists:
+            disk_data = Manifest.load(wf_manifest_path)
+            disk_mm = Manifest.load_metrics_manifest(wf_manifest_path)
+            _validate_caller_matches_disk_workflow(manifest_data, disk_data)
+
+            if disk_data.get("metrics_manifest_path") is not None:
+                if disk_mm is None:
+                    raise ManifestError("Canonical metrics_manifest_path could not be verified on disk.")
+                if metrics_manifest is not None:
+                    _verify_supplied_canonical_object(metrics_manifest, run_dir_path)
+                    _validate_in_memory_render_inputs(disk_data, metrics_manifest)
+                    if _strip_volatile_keys(metrics_manifest.to_dict()) != _strip_volatile_keys(disk_mm.to_dict()):
+                        raise ManifestError(
+                            "Supplied RunMetricsManifest content contradicts verified on-disk metrics_manifest.json."
+                        )
+                    effective_mm = metrics_manifest
+                else:
+                    effective_mm = disk_mm
+            else:
+                if metrics_manifest is not None:
                     raise ManifestError(
-                        "Supplied RunMetricsManifest does not match verified on-disk metrics_manifest.json."
+                        "RunMetricsManifest supplied for unlinked persisted workflow manifest."
                     )
-            metrics_manifest = verified_mm
+                effective_mm = None
+            authoritative_data = disk_data
         else:
+            if manifest_data.get("metrics_manifest_path") is not None or metrics_manifest is not None:
+                raise ManifestError(
+                    "Persisted manifest.json is required to verify canonical reports before writing files."
+                )
             _validate_in_memory_render_inputs(manifest_data, metrics_manifest)
+            authoritative_data = manifest_data
+            effective_mm = None
 
-        md_text = cls.generate_markdown(manifest_data, metrics_manifest=metrics_manifest)
-        json_text = cls.generate_json_summary(manifest_data, metrics_manifest=metrics_manifest)
-        csv_text = cls.generate_csv_metrics(manifest_data, metrics_manifest=metrics_manifest)
+        md_text = cls.generate_markdown(authoritative_data, metrics_manifest=effective_mm)
+        json_text = cls.generate_json_summary(authoritative_data, metrics_manifest=effective_mm)
+        csv_text = cls.generate_csv_metrics(authoritative_data, metrics_manifest=effective_mm)
 
-        md_path = run_dir / "reports" / "summary.md"
-        json_path = run_dir / "metrics" / "summary.json"
-        csv_path = run_dir / "metrics" / "metrics.csv"
+        md_path = run_dir_path / "reports" / "summary.md"
+        json_path = run_dir_path / "metrics" / "summary.json"
+        csv_path = run_dir_path / "metrics" / "metrics.csv"
 
         md_path.parent.mkdir(parents=True, exist_ok=True)
         json_path.parent.mkdir(parents=True, exist_ok=True)
