@@ -515,3 +515,185 @@ def test_cp2_f03_no_report_files_created_on_initially_empty_dir_rejection(tmp_pa
     with pytest.raises(ManifestError, match="Persisted manifest.json is required"):
         ReportGenerator.save_all_reports(fake_canon, empty_dir)
     assert list(empty_dir.iterdir()) == []
+
+
+def _snapshot_tree(root):
+    """Capture complete relative file/dir inventory and exact file bytes under reports/ and metrics/."""
+    snap = {}
+    for sub in ("reports", "metrics"):
+        base = root / sub
+        if not base.exists() and not base.is_symlink():
+            continue
+        snap[sub] = "<dir>"
+        for entry in sorted(base.rglob("*")):
+            rel = entry.relative_to(root).as_posix()
+            if entry.is_symlink():
+                snap[rel] = ("symlink", str(entry.readlink()))
+            elif entry.is_dir():
+                snap[rel] = ("dir",)
+            else:
+                snap[rel] = ("file", entry.read_bytes())
+    return snap
+
+
+def test_cp3_f01_verified_disk_canonical_object_is_rendering_authority(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from autosilix.manifest import Manifest
+
+    d = tmp_path / "cp3_f01"
+    m = Manifest(run_id="run_canon_01", design_name="gcd", config_hash="h", run_dir=d)
+    m.set_requested_workflow_endpoint("finish")
+    mm = _build_canonical_manifest(d)
+    m.persist_metrics_manifest(mm)
+    m.finalize("PASS")
+
+    # Baseline outputs from disk-only API
+    base_paths = ReportGenerator.save_all_reports_from_manifest(m.manifest_path)
+    base_bytes = {k: p.read_bytes() for k, p in base_paths.items()}
+    wf_data = Manifest.load(m.manifest_path)
+
+    # Valid supplied object differing only in permitted volatile keys
+    mm_volatile = replace(
+        mm,
+        created_at="2099-01-01T00:00:00+00:00",
+        metadata={**mm.metadata, "extraction_timestamp": "2099-01-01T00:00:00+00:00"},
+    )
+    assert mm_volatile.created_at != mm.created_at
+
+    # Capture the exact RunMetricsManifest object identity passed to each renderer
+    orig_load_mm = Manifest.load_metrics_manifest
+    loaded_objs = []
+
+    def _spy_load_mm(manifest_path):
+        obj = orig_load_mm(manifest_path)
+        loaded_objs.append(obj)
+        return obj
+
+    seen = {}
+    orig_md = ReportGenerator.generate_markdown
+    orig_js = ReportGenerator.generate_json_summary
+    orig_csv = ReportGenerator.generate_csv_metrics
+
+    def _spy_md(data, *, metrics_manifest=None):
+        seen["md"] = metrics_manifest
+        return orig_md(data, metrics_manifest=metrics_manifest)
+
+    def _spy_js(data, *, metrics_manifest=None):
+        seen["js"] = metrics_manifest
+        return orig_js(data, metrics_manifest=metrics_manifest)
+
+    def _spy_csv(data, *, metrics_manifest=None):
+        seen["csv"] = metrics_manifest
+        return orig_csv(data, metrics_manifest=metrics_manifest)
+
+    monkeypatch.setattr(Manifest, "load_metrics_manifest", _spy_load_mm)
+    monkeypatch.setattr(ReportGenerator, "generate_markdown", staticmethod(_spy_md))
+    monkeypatch.setattr(ReportGenerator, "generate_json_summary", staticmethod(_spy_js))
+    monkeypatch.setattr(ReportGenerator, "generate_csv_metrics", staticmethod(_spy_csv))
+
+    out_paths = ReportGenerator.save_all_reports(wf_data, d, metrics_manifest=mm_volatile)
+
+    assert len(loaded_objs) == 1
+    disk_mm = loaded_objs[0]
+    assert disk_mm is not mm_volatile
+    assert seen["md"] is disk_mm
+    assert seen["js"] is disk_mm
+    assert seen["csv"] is disk_mm
+    assert {k: p.read_bytes() for k, p in out_paths.items()} == base_bytes
+
+
+def test_cp3_f02_lstat_distinguishes_absence_from_os_errors_and_bad_types(tmp_path, monkeypatch):
+    import errno
+    import os
+    from pathlib import Path
+
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+
+    legacy_data = {
+        "run_id": "leg_cp3",
+        "design_name": "gcd",
+        "status": "PASS",
+        "stages": {},
+        "metrics": {"cell_area": {"value": 10.0, "unit": "um^2", "stage": "synth"}},
+    }
+
+    # 1. Genuine absent manifest in a valid new directory preserves historical direct legacy reporting
+    new_dir = tmp_path / "cp3_f02_new_dir"
+    out_new = ReportGenerator.save_all_reports(legacy_data, new_dir)
+    assert all(p.is_file() for p in out_new.values())
+
+    # 2. Simulated PermissionError on os.lstat for manifest.json must NOT fall back to legacy reporting
+    perm_dir = tmp_path / "cp3_f02_perm"
+    perm_dir.mkdir()
+    orig_lstat = os.lstat
+    target_manifest = (perm_dir / "manifest.json").resolve()
+
+    def _perm_lstat(path, *args, **kwargs):
+        if Path(path).resolve() == target_manifest:
+            raise PermissionError(errno.EACCES, "simulated permission denied", str(path))
+        return orig_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _perm_lstat)
+    before = _snapshot_tree(perm_dir)
+    with pytest.raises(ManifestError, match="Cannot inspect persisted workflow manifest"):
+        ReportGenerator.save_all_reports(legacy_data, perm_dir)
+    assert _snapshot_tree(perm_dir) == before
+
+    # 3. Simulated non-ENOENT OSError (EIO) on os.lstat for manifest.json must NOT fall back
+    def _eio_lstat(path, *args, **kwargs):
+        if Path(path).resolve() == target_manifest:
+            raise OSError(errno.EIO, "simulated I/O error", str(path))
+        return orig_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", _eio_lstat)
+    with pytest.raises(ManifestError, match="Cannot inspect persisted workflow manifest"):
+        ReportGenerator.save_all_reports(legacy_data, perm_dir)
+    assert _snapshot_tree(perm_dir) == before
+    monkeypatch.setattr(os, "lstat", orig_lstat)
+
+    # 4. Native directory occupying manifest.json must raise ManifestError and preserve reports/metrics
+    dir_manifest = tmp_path / "cp3_f02_dir_manifest"
+    dir_manifest.mkdir()
+    (dir_manifest / "manifest.json").mkdir()
+    (dir_manifest / "reports").mkdir()
+    existing_md = dir_manifest / "reports" / "summary.md"
+    existing_md.write_bytes(b"KEEP_EXACT_BYTES")
+    snap_dir = _snapshot_tree(dir_manifest)
+    with pytest.raises(ManifestError, match="is a directory"):
+        ReportGenerator.save_all_reports(legacy_data, dir_manifest)
+    assert _snapshot_tree(dir_manifest) == snap_dir
+
+    # 5. Native dangling symlink at manifest.json must NOT be treated as absent (skip if OS blocks symlinks)
+    sym_dir = tmp_path / "cp3_f02_dangling"
+    sym_dir.mkdir()
+    sym_path = sym_dir / "manifest.json"
+    try:
+        sym_path.symlink_to(sym_dir / "does_not_exist.json")
+    except OSError:
+        pytest.skip("OS environment does not permit creating symlinks")
+    snap_sym = _snapshot_tree(sym_dir)
+    with pytest.raises(ManifestError):
+        ReportGenerator.save_all_reports(legacy_data, sym_dir)
+    assert _snapshot_tree(sym_dir) == snap_sym
+
+
+def test_cp3_f03_regular_file_run_dir_raises_manifest_error(tmp_path):
+    import pytest
+
+    from autosilix.exceptions import ManifestError
+
+    file_run_dir = tmp_path / "not_a_dir"
+    file_run_dir.write_bytes(b"REGULAR_FILE_SENTINEL")
+    legacy_data = {
+        "run_id": "leg_cp3_file",
+        "design_name": "gcd",
+        "status": "PASS",
+        "stages": {},
+        "metrics": {},
+    }
+    with pytest.raises(ManifestError, match="not a directory"):
+        ReportGenerator.save_all_reports(legacy_data, file_run_dir)
+    assert file_run_dir.read_bytes() == b"REGULAR_FILE_SENTINEL"

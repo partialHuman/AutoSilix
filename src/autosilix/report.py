@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -493,13 +495,38 @@ class ReportGenerator:
         except (TypeError, OSError, ValueError, RuntimeError) as exc:
             raise ManifestError(f"Invalid run_dir {run_dir!r}: {exc}") from exc
 
+        try:
+            run_dir_stat = os.lstat(run_dir_path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise ManifestError(f"Cannot inspect run_dir {run_dir_path!r}: {exc}") from exc
+        else:
+            if not stat.S_ISDIR(run_dir_stat.st_mode):
+                raise ManifestError(f"Invalid run_dir {run_dir_path!r}: path is not a directory.")
+
         wf_manifest_path = run_dir_path / "manifest.json"
         try:
-            wf_exists = wf_manifest_path.exists() or wf_manifest_path.is_symlink()
+            wf_stat = os.lstat(wf_manifest_path)
+        except FileNotFoundError:
+            wf_exists = False
         except OSError as exc:
             raise ManifestError(
                 f"Cannot inspect persisted workflow manifest at {wf_manifest_path}: {exc}"
             ) from exc
+        else:
+            if stat.S_ISLNK(wf_stat.st_mode):
+                wf_exists = True
+            elif stat.S_ISDIR(wf_stat.st_mode):
+                raise ManifestError(
+                    f"Persisted workflow manifest path is a directory, not a file: {wf_manifest_path}"
+                )
+            elif not stat.S_ISREG(wf_stat.st_mode):
+                raise ManifestError(
+                    f"Persisted workflow manifest path is not a regular file: {wf_manifest_path}"
+                )
+            else:
+                wf_exists = True
 
         if wf_exists:
             disk_data = Manifest.load(wf_manifest_path)
@@ -516,7 +543,7 @@ class ReportGenerator:
                         raise ManifestError(
                             "Supplied RunMetricsManifest content contradicts verified on-disk metrics_manifest.json."
                         )
-                    effective_mm = metrics_manifest
+                    effective_mm = disk_mm
                 else:
                     effective_mm = disk_mm
             else:
