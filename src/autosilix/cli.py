@@ -134,6 +134,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"Status: {manifest.status}")
         print(f"Duration: {manifest.duration_seconds:.2f}s")
         print(f"Artifacts: {engine.artifacts.run_dir}")
+        for label, key in (
+            ("Requested Endpoint", "requested_workflow_endpoint"),
+            ("Metrics Extraction", "metrics_extraction_status"),
+            ("Metrics Validation", "metrics_validation_status"),
+            ("Metrics Manifest", "metrics_manifest_path"),
+        ):
+            val = manifest_data.get(key)
+            if val is not None:
+                print(f"{label}: {val}")
 
         return 0 if manifest.status == "PASS" else 1
 
@@ -148,6 +157,10 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     try:
         manifest_path = locate_manifest(args.run_id, args.runs_dir)
+    except FileNotFoundError as e:
+        print(f"[ERROR] Failed to query status: {e}", file=sys.stderr)
+        return 1
+    try:
         data = Manifest.load(manifest_path)
 
         print(f"=== AutoSilix Run Status: {data.get('run_id')} ===")
@@ -156,40 +169,62 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Duration : {data.get('duration_seconds')}s")
         print(f"Started  : {data.get('start_time')}")
         print(f"Ended    : {data.get('end_time')}")
+        for label, key in (
+            ("Requested Endpoint", "requested_workflow_endpoint"),
+            ("Metrics Extraction", "metrics_extraction_status"),
+            ("Metrics Validation", "metrics_validation_status"),
+            ("Metrics Manifest", "metrics_manifest_path"),
+        ):
+            val = data.get(key)
+            if val is not None:
+                print(f"{label:<18} : {val}")
 
         print("\nStages:")
         for s_name, s_info in data.get("stages", {}).items():
             print(f"  - {s_name:<16} : {s_info.get('state')} ({s_info.get('duration_seconds')}s)")
 
         return 0
-    except Exception as e:
+    except AutoSilixError as e:
         print(f"[ERROR] Failed to query status: {e}", file=sys.stderr)
         return 1
+    except Exception as e:
+        print(f"[UNEXPECTED ERROR] Failed to query status: {e}", file=sys.stderr)
+        return 2
 
 
 def cmd_report(args: argparse.Namespace) -> int:
     try:
         manifest_path = locate_manifest(args.run_id, args.runs_dir)
-        data = Manifest.load(manifest_path)
-
-        if args.format == "markdown":
-            print(ReportGenerator.generate_markdown(data))
-        elif args.format == "json":
-            print(ReportGenerator.generate_json_summary(data))
-        elif args.format == "csv":
-            print(ReportGenerator.generate_csv_metrics(data))
-
-        return 0
-    except Exception as e:
+    except FileNotFoundError as e:
         print(f"[ERROR] Failed to generate report: {e}", file=sys.stderr)
         return 1
+    try:
+        data, metrics_manifest = ReportGenerator.load_report_inputs(manifest_path)
+
+        if args.format == "markdown":
+            print(ReportGenerator.generate_markdown(data, metrics_manifest=metrics_manifest))
+        elif args.format == "json":
+            print(ReportGenerator.generate_json_summary(data, metrics_manifest=metrics_manifest))
+        elif args.format == "csv":
+            print(ReportGenerator.generate_csv_metrics(data, metrics_manifest=metrics_manifest))
+
+        return 0
+    except AutoSilixError as e:
+        print(f"[ERROR] Failed to generate report: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:
+        print(f"[UNEXPECTED ERROR] Failed to generate report: {e}", file=sys.stderr)
+        return 2
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
     try:
         man_a_path = locate_manifest(args.runs[0], args.runs_dir)
         man_b_path = locate_manifest(args.runs[1], args.runs_dir)
-
+    except FileNotFoundError as e:
+        print(f"[ERROR] Comparison failed: {e}", file=sys.stderr)
+        return 1
+    try:
         comp = RunComparator.compare_runs(man_a_path, man_b_path)
 
         if args.format == "markdown":
@@ -201,9 +236,12 @@ def cmd_compare(args: argparse.Namespace) -> int:
     except IncompatibleComparisonError as e:
         print(f"[INCOMPATIBLE COMPARISON] {e}", file=sys.stderr)
         return 1
-    except Exception as e:
+    except AutoSilixError as e:
         print(f"[ERROR] Comparison failed: {e}", file=sys.stderr)
         return 1
+    except Exception as e:
+        print(f"[UNEXPECTED ERROR] Comparison failed: {e}", file=sys.stderr)
+        return 2
 
 
 def cmd_tools() -> int:
