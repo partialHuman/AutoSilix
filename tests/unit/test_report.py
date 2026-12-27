@@ -606,7 +606,6 @@ def test_cp3_f01_verified_disk_canonical_object_is_rendering_authority(tmp_path,
 def test_cp3_f02_lstat_distinguishes_absence_from_os_errors_and_bad_types(tmp_path, monkeypatch):
     import errno
     import os
-    from pathlib import Path
 
     import pytest
 
@@ -629,10 +628,19 @@ def test_cp3_f02_lstat_distinguishes_absence_from_os_errors_and_bad_types(tmp_pa
     perm_dir = tmp_path / "cp3_f02_perm"
     perm_dir.mkdir()
     orig_lstat = os.lstat
-    target_manifest = (perm_dir / "manifest.json").resolve()
+    target_manifest_key = os.path.normpath(os.path.abspath(os.fspath(perm_dir / "manifest.json")))
+
+    def _matches_target(path) -> bool:
+        try:
+            raw = os.fspath(path)
+        except TypeError:
+            return False
+        if isinstance(raw, bytes):
+            raw = os.fsdecode(raw)
+        return os.path.normpath(os.path.abspath(raw)) == target_manifest_key
 
     def _perm_lstat(path, *args, **kwargs):
-        if Path(path).resolve() == target_manifest:
+        if _matches_target(path):
             raise PermissionError(errno.EACCES, "simulated permission denied", str(path))
         return orig_lstat(path, *args, **kwargs)
 
@@ -644,7 +652,7 @@ def test_cp3_f02_lstat_distinguishes_absence_from_os_errors_and_bad_types(tmp_pa
 
     # 3. Simulated non-ENOENT OSError (EIO) on os.lstat for manifest.json must NOT fall back
     def _eio_lstat(path, *args, **kwargs):
-        if Path(path).resolve() == target_manifest:
+        if _matches_target(path):
             raise OSError(errno.EIO, "simulated I/O error", str(path))
         return orig_lstat(path, *args, **kwargs)
 
