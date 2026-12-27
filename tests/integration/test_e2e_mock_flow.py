@@ -110,7 +110,28 @@ def test_e2e_offline_canonical_orfs_cli_pipeline(repo_root, sample_config_path, 
     assert (run_dir / "metrics" / "summary.json").is_file()
     assert (run_dir / "metrics" / "metrics.csv").is_file()
 
+    # Explicit strict provenance verification (E4-A09-F01)
+    import os
+
+    from autosilix.metrics import MetricsExtractor
+    from autosilix.metrics.registry import MetricsCoordinator, verify_provenance_hash
+
+    assert verify_provenance_hash(mm_loaded, relative_to=run_dir, strict_version=True) == "VERIFIED"
+
     orig_mm_bytes = mm_path.read_bytes()
+    orig_mm_mtime = os.stat(mm_path).st_mtime_ns
+
+    # Guard consumer commands against any re-extraction (E4-A09-F01)
+    monkeypatch.setattr(
+        MetricsCoordinator,
+        "extract",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("Consumer must not re-extract canonical metrics")),
+    )
+    monkeypatch.setattr(
+        MetricsExtractor,
+        "extract_all",
+        classmethod(lambda cls, *_a, **_kw: (_ for _ in ()).throw(AssertionError("Consumer must not run legacy extraction"))),
+    )
 
     # 2. Public CLI report across all 3 formats (E4-F01)
     for fmt in ("markdown", "json", "csv"):
@@ -134,5 +155,6 @@ def test_e2e_offline_canonical_orfs_cli_pipeline(repo_root, sample_config_path, 
     assert "Metrics Extraction : SUCCESS" in stat_out
     assert "Metrics Validation : PASSED" in stat_out
 
-    # Canonical evidence remained completely untouched by read-only consumer commands
+    # Canonical evidence bytes and mtime remained completely untouched by read-only consumer commands
     assert mm_path.read_bytes() == orig_mm_bytes
+    assert os.stat(mm_path).st_mtime_ns == orig_mm_mtime

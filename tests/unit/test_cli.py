@@ -358,3 +358,152 @@ def test_cli_status_metadata_only_and_s2_exit_codes(tmp_path, monkeypatch, capsy
         classmethod(lambda cls, _p: (_ for _ in ()).throw(OSError("unexpected status io"))),
     )
     assert main(["status", "--run-id", "stat_canon", "--runs-dir", str(tmp_path)]) == 2
+
+
+# ---------------------------------------------------------------------------
+# M1.4e.4-CP1 corrective regression tests (E4-A01-F01 & E4-A09-F01)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "exc_factory",
+    [
+        lambda: PermissionError("denied"),
+        lambda: RuntimeError("unexpected locate runtime error"),
+        lambda: OSError("unexpected locate os error"),
+    ],
+)
+@pytest.mark.parametrize(
+    "argv_fn",
+    [
+        lambda rd: ["report", "--run-id", "any_run", "--runs-dir", str(rd)],
+        lambda rd: ["compare", "--runs", "run_a", "run_b", "--runs-dir", str(rd)],
+        lambda rd: ["status", "--run-id", "any_run", "--runs-dir", str(rd)],
+    ],
+)
+def test_cp1_locate_manifest_unexpected_errors_exit_2(tmp_path, monkeypatch, capsys, exc_factory, argv_fn):
+    """E4-A01-F01: unexpected errors from locate_manifest must be caught and return exit 2."""
+    monkeypatch.setattr(
+        "autosilix.cli.locate_manifest",
+        lambda *_a, **_kw: (_ for _ in ()).throw(exc_factory()),
+    )
+    rc = main(argv_fn(tmp_path))
+    assert rc == 2
+    assert "[UNEXPECTED ERROR]" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("case_id", "stages", "mode", "expected_rc", "expected_backend", "expected_ext", "expected_val"),
+    [
+        ("pass_val_fail", ["synthesis"], "val_fail", 0, "PASS", "SUCCESS", "FAILED"),
+        ("pass_recov_fail", ["synthesis"], "ext_fail", 0, "PASS", "FAILED", None),
+        ("pass_skipped", ["synthesis"], "skip", 0, "PASS", "SKIPPED", None),
+        ("fail_partial_succ", ["rtl_simulation", "synthesis", "drc"], "partial_fail", 1, "FAIL", "SUCCESS", "PASSED"),
+    ],
+)
+def test_cp1_cli_run_outcome_matrix(
+    sample_config_path,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    case_id,
+    stages,
+    mode,
+    expected_rc,
+    expected_backend,
+    expected_ext,
+    expected_val,
+):
+    """E4-A09-F01: permanent coverage for orthogonal CLI run outcomes and exit codes."""
+    from autosilix.config import ConfigManager, ToolBackend
+    from autosilix.manifest import Manifest
+    from autosilix.metrics.registry import MetricsCoordinator
+    from autosilix.stages import StageResult, StageState
+
+    cfg = ConfigManager.load(sample_config_path)
+    cfg.toolchain.backend = ToolBackend.ORFS
+    cfg.flow.stages = list(stages)
+    cfg.flow.fail_fast = False
+    monkeypatch.setattr(ConfigManager, "load", classmethod(lambda cls, _p: cfg))
+
+    class _OutcomeAdapter:
+        def __init__(self, stage_name: str):
+            self.stage_name = stage_name
+
+        def execute(self, _c, _a, mock=False):
+            if mode == "skip":
+                return StageResult(name=self.stage_name, state=StageState.SKIPPED, exit_code=0)
+            if mode == "partial_fail" and self.stage_name == "drc":
+                return StageResult(name=self.stage_name, state=StageState.FAIL, exit_code=1, error_summary="drc fail")
+            return StageResult(name=self.stage_name, state=StageState.PASS, exit_code=0)
+
+    monkeypatch.setattr("autosilix.workflow.get_adapter_for_stage", lambda s, backend=None: _OutcomeAdapter(s))
+    if mode == "ext_fail":
+        monkeypatch.setattr(
+            MetricsCoordinator,
+            "extract",
+            lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("recoverable ext boom")),
+        )
+
+    rc = main(["run", "--config", str(sample_config_path), "--runs-dir", str(tmp_path), "--run-id", case_id])
+    assert rc == expected_rc
+    out = capsys.readouterr().out
+    assert f"Status: {expected_backend}" in out
+    assert f"Metrics Extraction: {expected_ext}" in out
+    if expected_val is not None:
+        assert f"Metrics Validation: {expected_val}" in out
+    else:
+        assert "Metrics Validation:" not in out
+
+    wf = Manifest.load(tmp_path / cfg.design.name / case_id / "manifest.json")
+    assert wf["status"] == expected_backend
+    assert wf["metrics_extraction_status"] == expected_ext
+    assert wf["metrics_validation_status"] == expected_val
+
+
+def test_cp1_cli_run_dual_persistence_failure_exit_2(sample_config_path, tmp_path, monkeypatch, capsys):
+    """E4-A09-F01: genuine dual canonical/workflow-save failure exits 2 and cleans owned .tmp."""
+    from pathlib import Path
+
+    from autosilix.config import ConfigManager, ToolBackend
+    from autosilix.manifest import (
+        METRICS_MANIFEST_FILENAME,
+        METRICS_MANIFEST_TEMP_FILENAME,
+        Manifest,
+    )
+    from autosilix.stages import StageResult, StageState
+
+    cfg = ConfigManager.load(sample_config_path)
+    cfg.toolchain.backend = ToolBackend.ORFS
+    cfg.flow.stages = ["synthesis"]
+    monkeypatch.setattr(ConfigManager, "load", classmethod(lambda cls, _p: cfg))
+
+    class _PassAdapter:
+        def execute(self, _c, _a, mock=False):
+            return StageResult(name="synthesis", state=StageState.PASS, exit_code=0)
+
+    orig_replace = Path.replace
+    orig_save = Manifest.save
+
+    def _fail_replace(self, target):
+        if self.name == METRICS_MANIFEST_TEMP_FILENAME:
+            raise OSError("sim canonical replace fail")
+        return orig_replace(self, target)
+
+    def _fail_save(self):
+        if self.metrics_extraction_status == "FAILED":
+            raise OSError("sim dual workflow save fail")
+        return orig_save(self)
+
+    monkeypatch.setattr("autosilix.workflow.get_adapter_for_stage", lambda _s, backend=None: _PassAdapter())
+    monkeypatch.setattr(Path, "replace", _fail_replace)
+    monkeypatch.setattr(Manifest, "save", _fail_save)
+
+    rc = main(["run", "--config", str(sample_config_path), "--runs-dir", str(tmp_path), "--run-id", "cp1_dual_fail"])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert "[UNEXPECTED ERROR]" in err
+    assert "sim dual workflow save fail" in err
+    rd = tmp_path / cfg.design.name / "cp1_dual_fail"
+    assert not (rd / METRICS_MANIFEST_TEMP_FILENAME).exists()
+    assert not (rd / METRICS_MANIFEST_FILENAME).exists()

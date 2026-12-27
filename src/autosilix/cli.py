@@ -156,11 +156,11 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_status(args: argparse.Namespace) -> int:
     try:
-        manifest_path = locate_manifest(args.run_id, args.runs_dir)
-    except FileNotFoundError as e:
-        print(f"[ERROR] Failed to query status: {e}", file=sys.stderr)
-        return 1
-    try:
+        try:
+            manifest_path = locate_manifest(args.run_id, args.runs_dir)
+        except FileNotFoundError as e:
+            print(f"[ERROR] Failed to query status: {e}", file=sys.stderr)
+            return 1
         data = Manifest.load(manifest_path)
 
         print(f"=== AutoSilix Run Status: {data.get('run_id')} ===")
@@ -194,11 +194,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_report(args: argparse.Namespace) -> int:
     try:
-        manifest_path = locate_manifest(args.run_id, args.runs_dir)
-    except FileNotFoundError as e:
-        print(f"[ERROR] Failed to generate report: {e}", file=sys.stderr)
-        return 1
-    try:
+        try:
+            manifest_path = locate_manifest(args.run_id, args.runs_dir)
+        except FileNotFoundError as e:
+            print(f"[ERROR] Failed to generate report: {e}", file=sys.stderr)
+            return 1
         data, metrics_manifest = ReportGenerator.load_report_inputs(manifest_path)
 
         if args.format == "markdown":
@@ -219,12 +219,12 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 def cmd_compare(args: argparse.Namespace) -> int:
     try:
-        man_a_path = locate_manifest(args.runs[0], args.runs_dir)
-        man_b_path = locate_manifest(args.runs[1], args.runs_dir)
-    except FileNotFoundError as e:
-        print(f"[ERROR] Comparison failed: {e}", file=sys.stderr)
-        return 1
-    try:
+        try:
+            man_a_path = locate_manifest(args.runs[0], args.runs_dir)
+            man_b_path = locate_manifest(args.runs[1], args.runs_dir)
+        except FileNotFoundError as e:
+            print(f"[ERROR] Comparison failed: {e}", file=sys.stderr)
+            return 1
         comp = RunComparator.compare_runs(man_a_path, man_b_path)
 
         if args.format == "markdown":
