@@ -1,11 +1,10 @@
 # AutoSilix Phase M1.4e — Phased Implementation Plan
 
 - **Document Identifier**: `M1_4E_IMPLEMENTATION_PLAN.md`
-- **Plan Version**: `Rev 1.0`
-- **Approval Date**: `2026-12-07`
-- **Authorization Status**: **M1.4e.0 GOVERNANCE CLOSED — M1.4e.1–M1.4e.4 IMPLEMENTATION NOT YET AUTHORIZED**
-- **Governing Design Specification**: [M1_4E_DESIGN_SPECIFICATION.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/M1_4E_DESIGN_SPECIFICATION.md) (`Rev 1.0`)
-- **Decision Register**: [M1_4E_ARCHITECTURAL_DECISIONS.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/M1_4E_ARCHITECTURAL_DECISIONS.md) (`Rev 1.0`)
+- **Plan Version**: `Rev 1.1`
+- **Closure Status**: **M1.4e COMPLETE & FROZEN (`6bba92919b38ecc0e5344238a6238121872f13ee`) — PUBLICATION PENDING SEPARATE AUTHORIZATION**
+- **Governing Design Specification**: [M1_4E_DESIGN_SPECIFICATION.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/M1_4E_DESIGN_SPECIFICATION.md) (`Rev 1.1`)
+- **Decision Register**: [M1_4E_ARCHITECTURAL_DECISIONS.md](file:///c:/Users/User/Documents/Projects/AutoSilix/docs/architecture/m1/M1_4E_ARCHITECTURAL_DECISIONS.md) (`Rev 1.1`)
 - **Repository / Accepted Main**: `partialHuman/AutoSilix` / `4462ce6dfd47fcaa9f394650fe39d714f091c794`
 - **Development Branch**: `feat/m1-4e-workflow-metrics-integration`
 
@@ -42,8 +41,18 @@
 
 ---
 
-## 3. Acceptance & Regression Gates
+## 3. Completed Checkpoint History & Verified Final Regression Baseline (`Rev 1.1`)
 
-- All 325 existing unit tests + new checkpoint tests pass on Windows and Linux (`ubuntu-latest` Python 3.10–3.13).
-- Ruff, `git diff --check`, and `verify_provenance_hash` pass with zero regressions to `M1.4d` or `PR4-F01`.
-- Each production checkpoint (`M1.4e.1`–`M1.4e.4`) requires separate explicit project-owner authorization prior to starting.
+All timestamps below are verified **Git commit timestamps** (`+0530`), not substituted for unverified approval timestamps:
+
+| Checkpoint | Final Commit SHA | Commit Timestamp | Status |
+|---|---|---|---|
+| `M1.4e.0` | `7cd17809d0bf4e636ae3bbcc4ee05f3e111d117d` | `2026-12-07 23:12:08 +0530` | Closed |
+| `M1.4e.1` (`+CP1, +CP2`) | `4b7c90ec0460817e4bcd5d211f0adecaf0c7ba40` | `2026-12-08 15:04:24 +0530` | Closed |
+| `M1.4e.2` (`+CP1, +CP2, +CP3`) | `80a6d836d94331701c64074c40868e6a3f89bb92` | `2026-12-23 17:09:27 +0530` | Closed |
+| `M1.4e.3` | `fdeb871e6cb0d7265613a93785599767635f63e2` | `2026-12-25 19:51:48 +0530` | Closed |
+| `M1.4e.4` (`+CP1`) | `6bba92919b38ecc0e5344238a6238121872f13ee` | `2026-12-27 17:18:58 +0530` | Closed & Frozen |
+
+- **Verified Local Final Baseline (`Python 3.14.7`, Windows 11):** `460` unit tests passed (`24` CLI, `30` workflow, `57` manifest, `16` report, `23` compare), `12` integration tests passed, `5` environment-gated skips (4 Docker/ORFS, 1 `iverilog` — not counted as passed), Ruff and `git diff --check` exit `0`.
+- **Retained Limitations:** `E4-CP1-R01`–`E4-CP1-R03`, `E3-R01`–`E3-R05`, `CP1-R02`, `CP1-R03`, `CP2-R03`, `CP3-R01`, deferred `OD-01`–`OD-03`.
+- **Pending Publication Gates:** Independent review of this governance closure commit, followed by separately authorized push/PR and green native Linux CI (`Python 3.10`–`3.13`), Ruff, RTL checks, and GitGuardian.

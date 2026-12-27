@@ -1,9 +1,9 @@
 # AutoSilix Phase M1.4e — Architectural Decisions (`OD-E01` – `OD-E06`)
 
 - **Document Identifier**: `M1_4E_ARCHITECTURAL_DECISIONS.md`
-- **Document Version**: `Rev 1.0`
-- **Approval Date**: `2026-12-07`
-- **Governance Status**: **APPROVED BASELINE (`M1.4e.0`) — PRODUCTION IMPLEMENTATION NOT YET AUTHORIZED** *(Each implementation checkpoint `M1.4e.1`–`M1.4e.4` requires separate explicit project-owner authorization.)*
+- **Document Version**: `Rev 1.1`
+- **Closure Status**: **M1.4e COMPLETE & FROZEN (`6bba92919b38ecc0e5344238a6238121872f13ee`) — PUBLICATION PENDING SEPARATE AUTHORIZATION**
+- **Original Governance Baseline**: `Rev 1.0` (`7cd17809d0bf4e636ae3bbcc4ee05f3e111d117d`, commit timestamp `2026-12-07 23:12:08 +0530`)
 - **Repository**: `partialHuman/AutoSilix`
 - **Development Branch**: `feat/m1-4e-workflow-metrics-integration`
 - **Accepted Main Baseline**: `4462ce6dfd47fcaa9f394650fe39d714f091c794` (`PR #4` merged)
@@ -11,8 +11,7 @@
 - **Frozen Upstream Contracts**: `M1_4D_DESIGN_SPECIFICATION.md` (`Rev 2.8`), `M1_4D_IMPLEMENTATION_PLAN.md` (`Rev 1.3`), Schema `v2.0.0`, `canon_typed_v1`, `PR4-F01` (`docker/path.py`), `325` unit tests (`341` non-gated CI tests).
 
 > [!IMPORTANT]
-> **Project-Owner Approval Record (2026-12-07):**
-> *"I explicitly approve the following M1.4e Rev 0.3 architectural decisions: OD-E01 — Hybrid B/D; OD-E02 — Option B; OD-E03 — Option B; OD-E04 — Option B — Conservative comparison; OD-E05 — Option C; OD-E06 — Option B — UNKNOWN provenance. Authorize M1.4e.0 governance closure only, subject to final complete-document verification. No production implementation is authorized."*
+> **Governance Closure Record (`Rev 1.1`):** All M1.4e production checkpoints (`M1.4e.1`–`M1.4e.4`) are formally closed and frozen at commit `6bba92919b38ecc0e5344238a6238121872f13ee`. Commit timestamps are recorded strictly as Git commit metadata and are **not** substituted for unverified approval timestamps. Native Linux `Python 3.10`–`3.13` CI and branch publication remain pending separate owner authorization.
 
 ---
 
@@ -41,8 +40,9 @@
 
 ### `OD-E02` — Option B Backend & Mock Dispatch (`E-G02`)
 - `effective_mock = self.mock or (self.config.toolchain.backend == ToolBackend.MOCK)` prevents `ToolBackend.MOCK` with `mock=False` from ever launching real tools.
-- Real ORFS (`not effective_mock` and `ToolBackend.ORFS`) dispatches `get_adapter_for_stage(stage, backend="orfs")` and extracts via `MetricsCoordinator`.
-- Legacy mock (`effective_mock`) dispatches legacy adapters (`backend=None`, `mock=True`) and extracts via `MetricsExtractor` (`metrics_extraction_status="LEGACY"`).
+- **Owner-Approved Clarification (`E3-P01` Alternative A, `M1.4e.3`):** Adapter execution always passes `mock=effective_mock` so real `OPENROAD` and `YOSYS` runs retain real legacy adapter behavior; canonical extraction (`MetricsCoordinator`) is restricted strictly to real `ORFS` (`not effective_mock and backend == ToolBackend.ORFS`).
+- Real `ORFS` dispatches `get_adapter_for_stage(stage, backend="orfs")` and extracts via `MetricsCoordinator`.
+- Legacy/non-ORFS execution dispatches legacy adapters (`backend=None`, `mock=effective_mock`) and extracts via `MetricsExtractor` (`metrics_extraction_status="LEGACY"`).
 - No file-presence-based extractor selection or silent dual extraction.
 
 ### `OD-E03` — Option B Linked Manifest Persistence & Integrity (`E-G03a`, `E-G03b`)
@@ -62,8 +62,22 @@
 - `ESTIMATED` values render in reports and suppress numeric deltas (`incomparable_reason="estimated_status"`).
 - `incomparable_reason` precedence: `missing_metric` → `schema_mismatch` → `invalid_status` → `unavailable_status` → `estimated_status` → `non_finite_or_bool` → `unit_mismatch` → `stage_mismatch` → `scope_mismatch` → `corner_mismatch`. Zero baseline (`val_a == 0`) computes `delta` and sets `pct_change = None`. Different `provenance_hash` alone never blocks comparison.
 
-### `OD-E05` — Option C Execution, Extraction & Validation Outcome Separation (`E-G06a`)
-- `Manifest.finalize()` (`manifest.py:69-92`) remains strictly backend stage status (`PASS`/`FAIL`). Zero eligible canonical stages does not imply backend `FAIL` if stages `PASS`ed. Legacy extraction failure sets `metrics_extraction_status="FAILED"`. `strict_metrics` stays deferred.
+### `OD-E05` — Option C Execution, Extraction & Validation Outcome Separation (`E-G06a`, `E4-F02`, `E4-F04 Option A`, `E4-P02 Alternative S2`)
+- `Manifest.finalize()` (`manifest.py:307-330`) remains strictly backend stage status (`PASS`/`FAIL`): empty `stages={}` yields `FAIL`; all-`SKIPPED` and all-`UNSUPPORTED` runs with non-empty `stages` yield backend `PASS` with `metrics_extraction_status="SKIPPED"`.
+- Zero eligible canonical stages does not imply backend `FAIL` if stages passed/skipped/unsupported. Legacy extraction failure sets `metrics_extraction_status="FAILED"`. `strict_metrics` stays deferred.
+- **CLI Visibility & Exception Classification (`M1.4e.4`–`CP1`):**
+  - `cmd_status` is metadata-only (`Manifest.load()` only; never loads/verifies `metrics_manifest.json`) with additive recorded outcome fields (`Requested Endpoint`, `Metrics Extraction`, `Metrics Validation`, `Metrics Manifest`) omitted when `None` (`E4-F04 Option A`).
+  - `cmd_status`, `cmd_report`, and `cmd_compare` enclose `try: locate_manifest(...) except FileNotFoundError: return 1` **inside** `try ... except AutoSilixError -> 1 ... except Exception -> 2`, so missing requested runs and `AutoSilixError` subclasses exit `1` while all unexpected operational errors exit `2` (`E4-F02`, `E4-P02 Alternative S2`).
 
 ### `OD-E06` — Option B `UNKNOWN` Provenance Input Boundary (`E-G07a`)
 - M1.4e passes `orfs_commit=None` (`OrfsProvenanceStatus.UNKNOWN`) unconditionally (static `PINNED_ORFS_COMMIT` and Docker image digests are not treated as verified runtime commit evidence), `design_name=config.design.name`, `run_id=artifacts.run_id`, `platform=config.platform.name`, `tool_backend=config.toolchain.backend.value`, `corner_mode=CornerMode.SINGLE`, `corner=None`.
+
+---
+
+## 3. Retained Limitations & Deferred Scope (`Rev 1.1`)
+
+- **Regression-coverage limitations (`M1.4e.4-CP1`):** `E4-CP1-R01`, `E4-CP1-R02`, `E4-CP1-R03`.
+- **Audit/implementation limitations:** `E3-R01`–`E3-R05`, `CP1-R02`, `CP1-R03`, `CP2-R03`, `CP3-R01`.
+- **Deferred decisions & milestones:** `OD-01`–`OD-03`, `strict_metrics`, provenance discovery, multi-corner execution, and `M1.5`.
+- **Environment-gated verification (unexecuted locally; not counted as passed):** 4 Docker/ORFS-gated integration tests (`test_docker_integration.py` ×3, `test_orfs_smoke.py` ×1) and 1 `iverilog`-gated integration test (`test_rtl_simulation.py` ×1).
+- **Publication gate:** Native Linux GitHub Actions matrix (`Python 3.10`–`3.13`), Ruff, RTL checks, and GitGuardian pending separate publication authorization.
